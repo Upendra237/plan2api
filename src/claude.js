@@ -6,6 +6,8 @@ import { isMissingPathError, Plan2ApiError } from './errors.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
+/** Credentials that make `claude -p` bill an API account instead of using the logged-in plan. */
+const API_CREDENTIAL_VARS = Object.freeze(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
 export const INSTALL_COMMAND = 'npm install -g @anthropic-ai/claude-code';
 
 /**
@@ -199,6 +201,41 @@ function singleLine(text, max = 500) {
   return clean.length > max ? `${clean.slice(0, max)}...` : clean;
 }
 
+const isApiCredential = (name, platform) =>
+  API_CREDENTIAL_VARS.includes(platform === 'win32' ? name.toUpperCase() : name);
+
+/** True when the user chose to let Claude Code use API credentials: PLAN2API_USE_API_KEY=1. */
+export function usesApiCredentials(env = process.env) {
+  return env.PLAN2API_USE_API_KEY === '1';
+}
+
+/** Names (never values) of the API credentials set in `env`. */
+export function findApiCredentials(env = process.env, platform = process.platform) {
+  return Object.keys(env).filter((name) => env[name] && isApiCredential(name, platform));
+}
+
+/**
+ * The environment for `claude`. In `-p` mode Claude Code always prefers an API key from the
+ * environment over the logged-in plan, and bills it without asking. plan2api exists to use the
+ * plan, so those variables are left out unless PLAN2API_USE_API_KEY=1.
+ */
+export function buildClaudeEnv(env = process.env, platform = process.platform) {
+  if (usesApiCredentials(env)) return { ...env };
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !isApiCredential(name, platform)),
+  );
+}
+
+/** One line saying what happens to API credentials in `env`, or null when there are none. */
+export function describeApiCredentials(env = process.env, platform = process.platform) {
+  const names = findApiCredentials(env, platform);
+  if (names.length === 0) return null;
+  const list = names.join(' and ');
+  return usesApiCredentials(env)
+    ? `Using ${list} because PLAN2API_USE_API_KEY=1: requests are billed to that API account, not your Claude plan`
+    : `Ignoring ${list}, so requests use your Claude Code login (set PLAN2API_USE_API_KEY=1 to use it instead)`;
+}
+
 /** Starts `file args...` (never through a shell), feeds it `input`, and collects its output. */
 function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
   return new Promise((resolve, reject) => {
@@ -231,7 +268,7 @@ function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
     try {
       child = spawn(file, args, {
         cwd,
-        env: process.env,
+        env: buildClaudeEnv(),
         shell: false,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],

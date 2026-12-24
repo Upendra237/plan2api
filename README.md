@@ -184,6 +184,9 @@ Names must be unique.
 Set `PLAN2API_HOME` to keep plan2api's data somewhere other than `~/.plan2api`, and
 `PLAN2API_CLAUDE_PATH` if Claude Code is not on your `PATH`.
 
+plan2api ignores `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, so requests use your Claude Code
+login and are not billed to an API account by accident. Set `PLAN2API_USE_API_KEY=1` to use them.
+
 ## Known limitations
 
 - **Text only.** No streaming (`stream: true` is rejected with `400`), no tools or tool use, and no

@@ -10,6 +10,10 @@ import { main } from '../src/cli.js';
 const BIN = fileURLToPath(new URL('../bin/plan2api.js', import.meta.url));
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
+// The developer's own API credentials must not change what `start` prints in these tests.
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.ANTHROPIC_AUTH_TOKEN;
+
 let sandbox;
 let previousHome;
 
@@ -193,6 +197,19 @@ describe('start', () => {
     assert.match(stdout, /Concurrency 1, timeout 120s, rate limit 30 requests\/minute per key/);
     assert.match(stdout, /Press Ctrl\+C to stop/);
     assert.equal(stderr, '', 'no warning on the loopback address');
+  });
+
+  it('says when it ignores an API key from the environment', async (t) => {
+    process.env.ANTHROPIC_API_KEY = 'sk-secret';
+    t.after(() => delete process.env.ANTHROPIC_API_KEY);
+    const server = fakeServer({ stopsImmediately: true });
+    const { code, stderr } = await run(['start'], {
+      quickChecks: healthy,
+      startServer: server.startServer,
+    });
+    assert.equal(code, 0);
+    assert.match(stderr, /^Ignoring ANTHROPIC_API_KEY/);
+    assert.doesNotMatch(stderr, /sk-secret/);
   });
 
   it('passes every flag through, in both "--flag value" and "--flag=value" forms', async () => {

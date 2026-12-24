@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   ClaudeError,
+  describeApiCredentials,
   getClaudeVersion as defaultGetClaudeVersion,
   INSTALL_COMMAND,
   runClaude as defaultRunClaude,
@@ -191,6 +192,8 @@ export async function runDoctor(
       runClaude: deps.runClaude ?? defaultRunClaude,
     }),
   );
+  const credentials = describeApiCredentials();
+  if (credentials) results.push(skip(credentials));
   results.push(checkDataDir());
   const background = await inspectBackground(deps.inspectServer ?? defaultInspectServer);
   results.push(checkBackground(background, deps.now?.()));

@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { showStatus, startInBackground, stopBackground } from './background.js';
 import {
   claudeSupportsEffort,
+  describeApiCredentials,
   EFFORT_LEVELS,
   getClaudeVersion,
   INSTALL_COMMAND,
@@ -207,6 +208,9 @@ async function runStart(args, io, deps) {
     );
   }
   if (options.effort !== undefined) await requireEffortSupport(deps);
+
+  const credentials = describeApiCredentials();
+  if (credentials) io.stderr.write(`${credentials}.\n`);
 
   if (!isLoopbackHost(options.host)) {
     io.stderr.write(

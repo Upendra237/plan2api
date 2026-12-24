@@ -537,6 +537,17 @@ Your Claude plan, its usage limits, and Anthropic's terms and usage policies sti
 rules about how an account may be used and by whom. Read them and make sure what you build complies.
 Do not share your login, or give access to other people or customers through a plan2api endpoint.
 
+## API keys on your machine
+
+Claude Code prefers `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` over your login when it runs
+non-interactively, and bills that API account. plan2api leaves both out when it starts Claude Code,
+and `start` and `doctor` say so when one is set. To use them on purpose, set
+`PLAN2API_USE_API_KEY=1` before starting plan2api.
+
+This covers environment variables only. Credentials set up inside Claude Code itself (an
+`apiKeyHelper`, or a login with a Claude Console account) still apply: run `claude` and type
+`/status` to see which one is in use.
+
 ## Troubleshooting
 
 Start with `plan2api doctor`: it checks the usual causes and tells you how to fix each one.

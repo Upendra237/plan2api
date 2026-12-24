@@ -9,9 +9,11 @@ import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   buildClaudeArgs,
+  buildClaudeEnv,
   claudeSupportsEffort,
   ClaudeError,
   DEFAULT_SYSTEM_PROMPT,
+  describeApiCredentials,
   EFFORT_LEVELS,
   findAnsweringModel,
   getClaudeVersion,
@@ -51,6 +53,48 @@ async function assertClaudeError(promise, code) {
     return true;
   });
 }
+
+describe('API credentials in the environment', () => {
+  const env = { PATH: '/bin', ANTHROPIC_API_KEY: 'sk-secret', ANTHROPIC_AUTH_TOKEN: 'tok-secret' };
+
+  it('are left out by default and kept with PLAN2API_USE_API_KEY=1', () => {
+    assert.deepEqual(buildClaudeEnv(env, 'linux'), { PATH: '/bin' });
+    const optedIn = { ...env, PLAN2API_USE_API_KEY: '1' };
+    assert.deepEqual(buildClaudeEnv(optedIn, 'linux'), optedIn);
+    assert.equal(
+      'ANTHROPIC_API_KEY' in buildClaudeEnv({ ...env, PLAN2API_USE_API_KEY: '0' }, 'linux'),
+      false,
+    );
+  });
+
+  it('are matched in any case on Windows', () => {
+    assert.deepEqual(buildClaudeEnv({ Anthropic_Api_Key: 'x', Path: 'C:' }, 'win32'), {
+      Path: 'C:',
+    });
+  });
+
+  it('are described by name, never by value', () => {
+    assert.equal(describeApiCredentials({ PATH: '/bin', ANTHROPIC_API_KEY: '' }, 'linux'), null);
+    const ignored = describeApiCredentials(env, 'linux');
+    assert.match(ignored, /^Ignoring ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN/);
+    const used = describeApiCredentials({ ...env, PLAN2API_USE_API_KEY: '1' }, 'linux');
+    assert.match(used, /billed to that API account/);
+    assert.doesNotMatch(ignored + used, /secret/);
+  });
+
+  it('never reach the Claude process', async () => {
+    restore = withMode('echo', { ANTHROPIC_API_KEY: 'sk-secret', ANTHROPIC_AUTH_TOKEN: 'tok' });
+    let seen;
+    const spy = (file, args, options) => {
+      seen = options.env;
+      return spawn(file, args, options);
+    };
+    await runClaude({ prompt: 'hi' }, { resolveClaude: fakeClaude, spawn: spy });
+    assert.equal(seen.ANTHROPIC_API_KEY, undefined);
+    assert.equal(seen.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(seen.FAKE_CLAUDE_MODE, 'echo');
+  });
+});
 
 describe('buildClaudeArgs', () => {
   it('is entirely fixed: tools off, JSON output, no session, no prompt', () => {
