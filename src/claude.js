@@ -21,10 +21,14 @@ const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const VERSION_TIMEOUT_MS = 15_000;
 const KILL_GRACE_MS = 2_000;
+const NEWLINE = 0x0a;
 
 // The system prompt lives next to (not inside) the empty working directory, so the
 // argument stays a constant and the working directory stays empty.
 const SYSTEM_PROMPT_FILE = '../system-prompt.txt';
+
+/** Claude Code never thinks with a smaller budget than this, and the budget counts as output. */
+const MIN_THINKING_TOKENS = 1024;
 
 /**
  * Used when the request has no `system` field. Claude Code's own default prompt is written
@@ -64,6 +68,9 @@ const BASE_ARGS = Object.freeze([
   '--no-session-persistence',
 ]);
 
+/** Added when the output is limited: prints the event that says the limit was reached. */
+const PARTIAL_MESSAGES_ARG = '--include-partial-messages';
+
 /** A failure running Claude Code. `code` says what went wrong. */
 export class ClaudeError extends Plan2ApiError {
   /**
@@ -102,9 +109,11 @@ export function isEffortLevel(effort) {
 /**
  * The full, fixed argument list for `claude`. `effort` is optional and, when given, must be one
  * of EFFORT_LEVELS; without it no effort argument is passed and Claude Code uses its own default.
+ * `maxTokens` itself travels in the environment (see buildClaudeEnv).
  */
-export function buildClaudeArgs({ model, effort } = {}) {
+export function buildClaudeArgs({ model, effort, maxTokens } = {}) {
   const args = [...BASE_ARGS, '--system-prompt-file', SYSTEM_PROMPT_FILE];
+  if (maxTokens !== undefined) args.push(PARTIAL_MESSAGES_ARG);
   if (effort !== undefined) {
     if (!isEffortLevel(effort)) {
       throw new ClaudeError(
@@ -218,12 +227,20 @@ export function findApiCredentials(env = process.env, platform = process.platfor
  * The environment for `claude`. In `-p` mode Claude Code always prefers an API key from the
  * environment over the logged-in plan, and bills it without asking. plan2api exists to use the
  * plan, so those variables are left out unless PLAN2API_USE_API_KEY=1.
+ *
+ * `maxTokens` limits the output. A limit with no room for the smallest thinking budget also turns
+ * thinking off, because the API refuses a budget that is not below the limit. Models that always
+ * think ignore that, and their thinking counts towards the limit.
  */
-export function buildClaudeEnv(env = process.env, platform = process.platform) {
-  if (usesApiCredentials(env)) return { ...env };
-  return Object.fromEntries(
-    Object.entries(env).filter(([name]) => !isApiCredential(name, platform)),
-  );
+export function buildClaudeEnv(env = process.env, platform = process.platform, { maxTokens } = {}) {
+  const result = usesApiCredentials(env)
+    ? { ...env }
+    : Object.fromEntries(Object.entries(env).filter(([name]) => !isApiCredential(name, platform)));
+  if (maxTokens !== undefined) {
+    result.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(maxTokens);
+    if (maxTokens <= MIN_THINKING_TOKENS) result.MAX_THINKING_TOKENS = '0';
+  }
+  return result;
 }
 
 /** One line saying what happens to API credentials in `env`, or null when there are none. */
@@ -236,8 +253,30 @@ export function describeApiCredentials(env = process.env, platform = process.pla
     : `Ignoring ${list}, so requests use your Claude Code login (set PLAN2API_USE_API_KEY=1 to use it instead)`;
 }
 
-/** Starts `file args...` (never through a shell), feeds it `input`, and collects its output. */
-function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
+/**
+ * Decides what to do with one line of a run with an output limit: 'skip' it, 'keep' it, or keep it
+ * and 'stop' because the limit was reached. Claude Code must be stopped there: left alone it asks
+ * Claude to continue three more times, each on the user's plan, and then reports an error.
+ */
+function watchOutputLimit(line) {
+  const event = parseEvents(line)[0];
+  if (event?.type === 'assistant') {
+    // Only set here when Claude Code fell back to a request without streaming.
+    return event.message?.stop_reason === 'max_tokens' ? 'stop' : 'keep';
+  }
+  if (event?.type !== 'stream_event') return 'keep';
+  if (event.event?.type === 'message_start') return 'keep';
+  // The text arrives again in the assistant message, so the many small text events are not kept.
+  if (event.event?.type !== 'message_delta') return 'skip';
+  return event.event.delta?.stop_reason === 'max_tokens' ? 'stop' : 'keep';
+}
+
+/**
+ * Starts `file args...` (never through a shell), feeds it `input`, and collects its output.
+ * `watch`, when given, sees each line as it arrives and answers 'keep', 'skip' or 'stop'. On 'stop'
+ * the process is killed and the output so far is returned with `stopped: true`.
+ */
+function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch }) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let timedOut = false;
@@ -245,6 +284,8 @@ function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let tooMuchOutput = false;
+    let stopped = false;
+    let unfinishedLine = [];
     const stdout = [];
     const stderr = [];
     let graceTimer;
@@ -263,12 +304,18 @@ function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
         `Claude Code did not answer within ${Math.round(timeoutMs / 1000)} seconds.`,
       );
     const abortedError = () => new ClaudeError('aborted', 'The request was cancelled.');
+    const output = (code) => ({
+      code,
+      stopped,
+      stdout: Buffer.concat(stdout).toString('utf8'),
+      stderr: Buffer.concat(stderr).toString('utf8'),
+    });
 
     let child;
     try {
       child = spawn(file, args, {
         cwd,
-        env: buildClaudeEnv(),
+        env: env ?? buildClaudeEnv(),
         shell: false,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -281,10 +328,10 @@ function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
     const kill = () => {
       child.kill('SIGKILL');
       // 'close' normally follows immediately; do not hang forever if it does not.
-      graceTimer = setTimeout(
-        () => finish(reject, timedOut ? timeoutError() : abortedError()),
-        KILL_GRACE_MS,
-      );
+      graceTimer = setTimeout(() => {
+        if (stopped) finish(resolve, output(null));
+        else finish(reject, timedOut ? timeoutError() : abortedError());
+      }, KILL_GRACE_MS);
     };
     function onAbort() {
       aborted = true;
@@ -309,7 +356,7 @@ function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
           : new ClaudeError('failed', `Could not start Claude Code: ${err.message}`),
       );
     });
-    child.stdout.on('data', (chunk) => {
+    const keep = (chunk) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_STDOUT_BYTES) {
         tooMuchOutput = true;
@@ -317,22 +364,43 @@ function execute({ file, args, input, cwd, timeoutMs, signal, spawn }) {
         return;
       }
       stdout.push(chunk);
+    };
+    const keepWatched = (line) => {
+      const verdict = watch(line.toString('utf8'));
+      if (verdict !== 'skip') keep(line);
+      if (verdict !== 'stop' || tooMuchOutput) return;
+      stopped = true;
+      clearTimeout(timer);
+      kill();
+    };
+    child.stdout.on('data', (chunk) => {
+      if (stopped || tooMuchOutput) return;
+      if (!watch) {
+        keep(chunk);
+        return;
+      }
+      let start = 0;
+      for (let end; (end = chunk.indexOf(NEWLINE, start)) !== -1; start = end + 1) {
+        const line = Buffer.concat([...unfinishedLine, chunk.subarray(start, end + 1)]);
+        unfinishedLine = [];
+        keepWatched(line);
+        if (stopped || tooMuchOutput) return;
+      }
+      if (start < chunk.length) unfinishedLine.push(chunk.subarray(start));
     });
     child.stderr.on('data', (chunk) => {
       stderrBytes += chunk.length;
       if (stderrBytes <= MAX_STDERR_BYTES) stderr.push(chunk);
     });
     child.on('close', (code) => {
-      if (timedOut) finish(reject, timeoutError());
+      if (!stopped && unfinishedLine.length > 0) keep(Buffer.concat(unfinishedLine));
+      if (stopped) finish(resolve, output(code));
+      else if (timedOut) finish(reject, timeoutError());
       else if (aborted) finish(reject, abortedError());
       else if (tooMuchOutput) {
         finish(reject, new ClaudeError('failed', 'Claude Code produced too much output.'));
       } else {
-        finish(resolve, {
-          code,
-          stdout: Buffer.concat(stdout).toString('utf8'),
-          stderr: Buffer.concat(stderr).toString('utf8'),
-        });
+        finish(resolve, output(code));
       }
     });
 
@@ -443,8 +511,36 @@ export function findAnsweringModel(events, modelUsage) {
   return busiest(listed, modelUsage);
 }
 
-function parseResult({ stdout, stderr, code }) {
+/** The answer of a run that was stopped at its output limit: whatever Claude had written by then. */
+function parseLimited(events) {
+  const answers = events.filter((event) => event.type === 'assistant');
+  const { id } = answers.at(-1)?.message ?? {};
+  const text = answers
+    // Text left over from an attempt that Claude Code retried belongs to another message.
+    .filter((event) => event.message?.id === id)
+    .flatMap((event) => (Array.isArray(event.message?.content) ? event.message.content : []))
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('');
+
+  const usage = { ...answers.at(-1)?.message?.usage };
+  for (const { type, event } of events) {
+    if (type !== 'stream_event') continue;
+    for (const [name, value] of Object.entries(event.message?.usage ?? event.usage ?? {})) {
+      if (Number.isFinite(value)) usage[name] = value;
+    }
+  }
+  return {
+    text,
+    usage: mapUsage(usage),
+    model: findAnsweringModel(events),
+    stopReason: 'max_tokens',
+  };
+}
+
+function parseResult({ stdout, stderr, code, stopped }) {
   const events = parseEvents(stdout);
+  if (stopped) return parseLimited(events);
   const result = events.findLast((event) => event.type === 'result');
 
   if (result) {
@@ -467,6 +563,7 @@ function parseResult({ stdout, stderr, code }) {
       text: result.result,
       usage: mapUsage(result.usage),
       model: findAnsweringModel(events, result.modelUsage),
+      stopReason: result.stop_reason === 'max_tokens' ? 'max_tokens' : 'end_turn',
     };
   }
   if (code !== 0) {
@@ -492,13 +589,14 @@ function removeDir(dir) {
  * Claude runs with every tool disabled, in a fresh empty directory that is deleted afterwards.
  * The prompt travels over stdin; the only caller-controlled command-line values are a validated
  * model name and an effort level from EFFORT_LEVELS. Resolves to
- * `{ text, usage: { input_tokens, output_tokens }, model }`, where `model` is the ID of the model
- * that really answered (undefined if Claude Code did not say).
+ * `{ text, usage: { input_tokens, output_tokens }, model, stopReason }`, where `model` is the ID of
+ * the model that really answered (undefined if Claude Code did not say). With `maxTokens` the answer
+ * is cut off at that many output tokens, and `stopReason` is then "max_tokens".
  *
  * `deps` lets tests replace `spawn` and `resolveClaude`.
  */
 export async function runClaude(
-  { prompt, system, model, effort, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {},
+  { prompt, system, model, effort, maxTokens, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {},
   deps = {},
 ) {
   if (typeof prompt !== 'string' || prompt.length === 0) {
@@ -506,7 +604,7 @@ export async function runClaude(
   }
   const systemPrompt =
     typeof system === 'string' && system.trim().length > 0 ? system : DEFAULT_SYSTEM_PROMPT;
-  const args = buildClaudeArgs({ model, effort });
+  const args = buildClaudeArgs({ model, effort, maxTokens });
   if (signal?.aborted) throw new ClaudeError('aborted', 'The request was cancelled.');
   const { file, prefixArgs } = (deps.resolveClaude ?? resolveClaude)();
 
@@ -520,9 +618,11 @@ export async function runClaude(
       args: [...prefixArgs, ...args],
       input: prompt,
       cwd: work,
+      env: buildClaudeEnv(process.env, process.platform, { maxTokens }),
       timeoutMs,
       signal,
       spawn: deps.spawn ?? nodeSpawn,
+      watch: maxTokens === undefined ? undefined : watchOutputLimit,
     });
     return parseResult(output);
   } finally {

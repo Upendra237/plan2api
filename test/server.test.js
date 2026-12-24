@@ -225,6 +225,20 @@ describe('POST /v1/messages: request and response mapping', () => {
     });
   });
 
+  it('passes max_tokens to Claude and says when the answer was cut', async () => {
+    const server = await launch({
+      runClaude: async ({ maxTokens }) => ({
+        text: 'cut',
+        usage: { input_tokens: 1, output_tokens: maxTokens },
+        model: MODEL,
+        stopReason: 'max_tokens',
+      }),
+    });
+    const { json } = await post(server, validBody({ max_tokens: 5 }));
+    assert.equal(json.stop_reason, 'max_tokens');
+    assert.equal(json.usage.output_tokens, 5);
+  });
+
   it('gives every response a fresh id', async () => {
     const server = await launch();
     const a = await post(server, validBody());
@@ -488,6 +502,7 @@ describe('POST /v1/messages: rejected requests', () => {
     ['numeric content', validBody({ messages: [{ role: 'user', content: 5 }] }), /content/],
     ['only whitespace', validBody({ messages: [{ role: 'user', content: '   ' }] }), /some text/],
     ['max_tokens 0', validBody({ max_tokens: 0 }), /max_tokens/],
+    ['a max_tokens that is not a safe integer', validBody({ max_tokens: 1e300 }), /max_tokens/],
     ['max_tokens as text', validBody({ max_tokens: 'lots' }), /max_tokens/],
     ['a JSON array body', [validBody()], /JSON object/],
   ];

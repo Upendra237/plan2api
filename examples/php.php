@@ -25,7 +25,7 @@ curl_setopt_array($ch, [
     ],
     CURLOPT_POSTFIELDS => json_encode([
         'model' => 'sonnet',
-        'max_tokens' => 256,
+        'max_tokens' => 1024,
         'system' => 'You are a concise assistant.',
         'messages' => [['role' => 'user', 'content' => 'Say hello in one short sentence.']],
     ]),

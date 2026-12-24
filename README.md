@@ -57,7 +57,7 @@ export PLAN2API_KEY=p2a_...        # the key that "plan2api create" printed
 curl http://127.0.0.1:8787/v1/messages \
   -H "x-api-key: $PLAN2API_KEY" \
   -H "content-type: application/json" \
-  -d '{"model":"sonnet","max_tokens":256,"messages":[{"role":"user","content":"Say hello."}]}'
+  -d '{"model":"sonnet","max_tokens":1024,"messages":[{"role":"user","content":"Say hello."}]}'
 ```
 
 Or in Windows PowerShell:
@@ -66,7 +66,7 @@ Or in Windows PowerShell:
 $env:PLAN2API_KEY = "p2a_..."      # the key that "plan2api create" printed
 (Invoke-RestMethod http://127.0.0.1:8787/v1/messages -Method Post `
   -Headers @{ 'x-api-key' = $env:PLAN2API_KEY } -ContentType 'application/json' `
-  -Body '{"model":"sonnet","max_tokens":256,"messages":[{"role":"user","content":"Say hello."}]}'
+  -Body '{"model":"sonnet","max_tokens":1024,"messages":[{"role":"user","content":"Say hello."}]}'
 ).content[0].text
 ```
 

@@ -69,7 +69,7 @@ export function flattenMessages(messages) {
 
 /**
  * Validates an Anthropic Messages API request body.
- * Returns `{ model, system, prompt }`, or throws an ApiError (400) explaining what is wrong.
+ * Returns `{ model, system, prompt, maxTokens }`, or throws an ApiError (400) explaining what is wrong.
  * Fields that plan2api does not use (temperature, stop_sequences, metadata, ...) are ignored.
  */
 export function parseMessagesRequest(body) {
@@ -93,7 +93,7 @@ export function parseMessagesRequest(body) {
   }
   if (
     body.max_tokens !== undefined &&
-    !(Number.isInteger(body.max_tokens) && body.max_tokens > 0)
+    !(Number.isSafeInteger(body.max_tokens) && body.max_tokens > 0)
   ) {
     throw invalidRequest('"max_tokens" must be a positive integer.');
   }
@@ -119,17 +119,17 @@ export function parseMessagesRequest(body) {
   if (messages.every(({ text }) => text.trim().length === 0)) {
     throw invalidRequest('"messages" must contain some text.');
   }
-  return { model: body.model, system, prompt };
+  return { model: body.model, system, prompt, maxTokens: body.max_tokens };
 }
 
-export function buildMessageResponse({ model, text, usage }) {
+export function buildMessageResponse({ model, text, usage, stopReason = 'end_turn' }) {
   return {
     id: `msg_${randomBytes(12).toString('hex')}`,
     type: 'message',
     role: 'assistant',
     model,
     content: [{ type: 'text', text }],
-    stop_reason: 'end_turn',
+    stop_reason: stopReason,
     stop_sequence: null,
     usage: {
       input_tokens: usage?.input_tokens ?? 0,

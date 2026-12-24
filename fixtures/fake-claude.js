@@ -57,6 +57,20 @@ const assistant = (model) => ({
   type: 'assistant',
   message: { model, role: 'assistant', content: [{ type: 'text', text: 'hello' }] },
 });
+// The events that --include-partial-messages adds.
+const stream = (event) => ({ type: 'stream_event', event, parent_tool_use_id: null });
+const textDelta = (text) =>
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+const messageDelta = (stopReason, outputTokens) =>
+  stream({
+    type: 'message_delta',
+    delta: { stop_reason: stopReason },
+    usage: { output_tokens: outputTokens },
+  });
+const message = (id, text, extra = {}) => ({
+  type: 'assistant',
+  message: { id, model: MAIN, role: 'assistant', content: [{ type: 'text', text }], ...extra },
+});
 const usage = (inputTokens, outputTokens) => ({
   inputTokens,
   outputTokens,
@@ -144,6 +158,56 @@ function respond(stdin) {
           result('from events', { modelUsage: { [MAIN]: usage(1, 2) } }),
         ]),
       );
+      break;
+    case 'limit-reached':
+      // The answer is cut at the output limit. The real Claude Code then asks Claude to continue,
+      // so the fake keeps running until it is killed, like a run that would use more tokens.
+      emit(
+        init(MAIN),
+        message('msg_0', 'from an attempt that was retried '),
+        stream({
+          type: 'message_start',
+          message: { usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 1 } },
+        }),
+        textDelta('one two'),
+        message('msg_1', 'one two'),
+        messageDelta('max_tokens', 2),
+        message('msg_2', 'three four'),
+      );
+      setInterval(() => {}, 1000);
+      break;
+    case 'limit-reached-thinking':
+      // The limit was used up by thinking, before any text.
+      emit(
+        init(MAIN),
+        message('msg_1', '', { content: [{ type: 'thinking', thinking: 'hmm' }] }),
+        messageDelta('max_tokens', 2),
+      );
+      setInterval(() => {}, 1000);
+      break;
+    case 'limit-reached-no-stream':
+      // Claude Code fell back to a request without streaming: only the assistant message says so.
+      emit(
+        init(MAIN),
+        message('msg_1', 'one two', {
+          stop_reason: 'max_tokens',
+          usage: { input_tokens: 10, output_tokens: 2 },
+        }),
+      );
+      setInterval(() => {}, 1000);
+      break;
+    case 'long-stream': {
+      // 20 MB of text events for an answer that fits: only the final message and result matter.
+      const delta = textDelta('x'.repeat(512 * 1024));
+      emit(init(MAIN), ...Array.from({ length: 40 }, () => delta));
+      emit(message('msg_1', 'done'), messageDelta('end_turn', 3));
+      // No newline at the end: the last line must still be read.
+      process.stdout.write(JSON.stringify(result('done', { stop_reason: 'end_turn' })));
+      break;
+    }
+    case 'cut-result':
+      // A finished run whose result says that the model's own limit was reached.
+      emit(init(MAIN), assistant(MAIN), result('hi', { stop_reason: 'max_tokens' }));
       break;
     case 'api-error':
       emit(result('model not found', { is_error: true, api_error_status: 404 }));

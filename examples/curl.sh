@@ -17,7 +17,7 @@ curl --silent --show-error "$URL/v1/messages" \
   -H "content-type: application/json" \
   -d '{
     "model": "sonnet",
-    "max_tokens": 256,
+    "max_tokens": 1024,
     "messages": [{"role": "user", "content": "Say hello in one short sentence."}]
   }'
 echo

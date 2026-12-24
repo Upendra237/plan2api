@@ -205,7 +205,7 @@ export function createServer({
 
   async function handleMessages(req, res) {
     const body = parseJson(await readBody(req, MAX_BODY_BYTES));
-    const { model, system, prompt } = parseMessagesRequest(body);
+    const { model, system, prompt, maxTokens } = parseMessagesRequest(body);
 
     const controller = new AbortController();
     const onClose = () => {
@@ -220,6 +220,7 @@ export function createServer({
             prompt,
             system,
             model,
+            maxTokens,
             // Server-wide and opt-in: without --effort no effort argument is passed at all.
             ...(effort === undefined ? {} : { effort }),
             timeoutMs: timeoutSeconds * 1000,
@@ -233,7 +234,12 @@ export function createServer({
       sendJson(
         res,
         200,
-        buildMessageResponse({ model: answeredBy, text: result.text, usage: result.usage }),
+        buildMessageResponse({
+          model: answeredBy,
+          text: result.text,
+          usage: result.usage,
+          stopReason: result.stopReason,
+        }),
       );
     } finally {
       running.delete(controller);

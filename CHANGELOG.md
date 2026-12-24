@@ -12,6 +12,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `docs/docker-sandboxes.md`: a guide to running plan2api in a Docker Sandboxes cloud sandbox and
   reaching it over HTTPS from other machines, with its security and clean-up steps.
 
+### Changed
+
+- `max_tokens` is now enforced. It was accepted but ignored, so an answer could be any length. An
+  answer that reaches the limit is cut there and has `"stop_reason": "max_tokens"`. Thinking counts
+  towards the limit, as in Anthropic's API, so raise `max_tokens` if answers are now cut short.
+
 ### Fixed
 
 - `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are no longer passed to Claude Code. With either one

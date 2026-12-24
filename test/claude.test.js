@@ -129,6 +129,77 @@ describe('buildClaudeArgs', () => {
   });
 });
 
+describe('output limit (maxTokens)', () => {
+  const run = (options) => runClaude({ prompt: 'hi', ...options }, { resolveClaude: fakeClaude });
+
+  it('is passed in the environment and asks for the event that reports it', () => {
+    const args = buildClaudeArgs({ maxTokens: 5000 });
+    assert.deepEqual(
+      args.filter((arg) => !buildClaudeArgs().includes(arg)),
+      ['--include-partial-messages'],
+    );
+    assert.deepEqual(buildClaudeEnv({ PATH: '/bin' }, 'linux', { maxTokens: 5000 }), {
+      PATH: '/bin',
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '5000',
+    });
+  });
+
+  it('turns thinking off when there is no room for the smallest thinking budget', () => {
+    const thinking = (maxTokens) =>
+      buildClaudeEnv({ MAX_THINKING_TOKENS: '9000' }, 'linux', { maxTokens }).MAX_THINKING_TOKENS;
+    assert.equal(thinking(1), '0');
+    assert.equal(thinking(1024), '0');
+    assert.equal(thinking(1025), '9000');
+    assert.equal(thinking(undefined), '9000');
+  });
+
+  it('returns the cut answer and stops Claude Code instead of letting it continue', async () => {
+    restore = withMode('limit-reached');
+    // The fake never exits by itself, so getting an answer at all proves that it was killed.
+    assert.deepEqual(await run({ maxTokens: 2, timeoutMs: 20_000 }), {
+      text: 'one two',
+      usage: { input_tokens: 15, output_tokens: 2 },
+      model: 'claude-fake-1',
+      stopReason: 'max_tokens',
+    });
+  });
+
+  it('returns no text when thinking used up the limit', async () => {
+    restore = withMode('limit-reached-thinking');
+    const result = await run({ maxTokens: 2, timeoutMs: 20_000 });
+    assert.equal(result.text, '');
+    assert.equal(result.stopReason, 'max_tokens');
+  });
+
+  it('is noticed when Claude Code fell back to a request without streaming', async () => {
+    restore = withMode('limit-reached-no-stream');
+    const result = await run({ maxTokens: 2, timeoutMs: 20_000 });
+    assert.equal(result.text, 'one two');
+    assert.deepEqual(result.usage, { input_tokens: 10, output_tokens: 2 });
+    assert.equal(result.stopReason, 'max_tokens');
+  });
+
+  it('does not count the streamed text events as output that is too long', async () => {
+    restore = withMode('long-stream');
+    const result = await run({ maxTokens: 100_000 });
+    assert.equal(result.text, 'done');
+    assert.equal(result.stopReason, 'end_turn');
+  });
+
+  it('still allows a cancelled or timed out run', async () => {
+    restore = withMode('sleep');
+    await assertClaudeError(run({ maxTokens: 5, timeoutMs: 300 }), 'timeout');
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    await assertClaudeError(run({ maxTokens: 5, signal: controller.signal }), 'aborted');
+  });
+
+  it('reports a cut answer that comes back as a normal result', async () => {
+    restore = withMode('cut-result');
+    assert.equal((await run({})).stopReason, 'max_tokens');
+  });
+});
+
 describe('effort level argument', () => {
   const effortArgs = (args) => args.filter((arg) => arg.startsWith('--effort'));
 

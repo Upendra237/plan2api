@@ -32,11 +32,12 @@ describe('flattenMessages', () => {
 });
 
 describe('parseMessagesRequest', () => {
-  it('returns the model, system and prompt', () => {
+  it('returns the model, system, prompt and output limit', () => {
     assert.deepEqual(parseMessagesRequest(body({ system: 'Be brief.' })), {
       model: 'claude-sonnet-4-6',
       system: 'Be brief.',
       prompt: 'Hello',
+      maxTokens: 10,
     });
   });
 
@@ -47,7 +48,8 @@ describe('parseMessagesRequest', () => {
   });
 
   it('accepts stream: false and a missing max_tokens', () => {
-    assert.ok(parseMessagesRequest(body({ stream: false, max_tokens: undefined })));
+    const request = parseMessagesRequest(body({ stream: false, max_tokens: undefined }));
+    assert.equal(request.maxTokens, undefined);
   });
 
   it('throws ApiError with status 400 and the Anthropic error type', () => {
@@ -88,6 +90,11 @@ describe('buildMessageResponse / errorBody', () => {
         usage: { input_tokens: 3, output_tokens: 4 },
       },
     );
+  });
+
+  it('reports why the answer ended', () => {
+    const response = buildMessageResponse({ model: 'm', text: 'hi', stopReason: 'max_tokens' });
+    assert.equal(response.stop_reason, 'max_tokens');
   });
 
   it('defaults missing usage to zero', () => {

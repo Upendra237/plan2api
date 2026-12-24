@@ -100,7 +100,7 @@ curl "$PLAN2API_URL/health"
 curl "$PLAN2API_URL/v1/messages" \
   -H "x-api-key: $PLAN2API_KEY" \
   -H "content-type: application/json" \
-  -d '{"model":"sonnet","max_tokens":256,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
+  -d '{"model":"sonnet","max_tokens":1024,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
 ```
 
 `/health` needs no key and answers `{"status":"ok","pid":1234}` (the pid will differ). The second

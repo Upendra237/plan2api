@@ -33,7 +33,7 @@ export PLAN2API_KEY=p2a_...        # the key you just created
 curl http://127.0.0.1:8787/v1/messages \
   -H "x-api-key: $PLAN2API_KEY" \
   -H "content-type: application/json" \
-  -d '{"model":"sonnet","max_tokens":256,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
+  -d '{"model":"sonnet","max_tokens":1024,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
 ```
 
 In Windows PowerShell, use `Invoke-RestMethod` instead of `curl`:
@@ -42,7 +42,7 @@ In Windows PowerShell, use `Invoke-RestMethod` instead of `curl`:
 $env:PLAN2API_KEY = "p2a_..."      # the key you just created
 (Invoke-RestMethod http://127.0.0.1:8787/v1/messages -Method Post `
   -Headers @{ 'x-api-key' = $env:PLAN2API_KEY } -ContentType 'application/json' `
-  -Body '{"model":"sonnet","max_tokens":256,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
+  -Body '{"model":"sonnet","max_tokens":1024,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
 ).content[0].text
 ```
 
@@ -191,7 +191,7 @@ curl http://127.0.0.1:8787/v1/messages \
   -H "content-type: application/json" \
   -d '{
     "model": "sonnet",
-    "max_tokens": 256,
+    "max_tokens": 1024,
     "messages": [{"role": "user", "content": "Say hello in one short sentence."}]
   }'
 ```
@@ -282,12 +282,16 @@ echo $data['content'][0]['text'], "\n";
   the ID of the model that really answered, taken from the assistant message in Claude Code's
   output (not from what the model says about itself). Claude Code sometimes also runs a small helper
   model alongside yours; it is never reported as the answering model.
+- `max_tokens`: the most output tokens Claude may use. When it is reached, the reply holds the text
+  written so far and `stop_reason` is `max_tokens`. **Thinking counts too**, and newer models always
+  think, so a very small limit can leave little or no text: if an answer is cut short, raise it. For
+  models whose thinking can be turned off, a limit of 1024 or less turns it off. Without
+  `max_tokens`, Claude Code's own limit applies.
 - `usage`: taken from Claude Code. `input_tokens` includes cached tokens.
 
-**Accepted but ignored:** `max_tokens` (validated, not enforced), `temperature`, `top_p`, `top_k`,
-`stop_sequences`, `metadata`, `thinking`, and other optional fields. In particular a request cannot
-choose the effort level: it is set for the whole server with
-[`--effort`](#effort-level---effort).
+**Accepted but ignored:** `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`, `thinking`,
+and other optional fields. In particular a request cannot choose the effort level: it is set for the
+whole server with [`--effort`](#effort-level---effort).
 
 **Not supported** (rejected with `400`): `stream: true`, `tools` and `tool_choice`, images, documents,
 `tool_use`/`tool_result` and every other non-text content block.

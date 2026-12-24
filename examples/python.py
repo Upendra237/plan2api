@@ -29,7 +29,7 @@ client = anthropic.Anthropic(
 try:
     message = client.messages.create(
         model="sonnet",
-        max_tokens=256,
+        max_tokens=1024,
         system="You are a concise assistant.",
         messages=[{"role": "user", "content": "Say hello in one short sentence."}],
     )
