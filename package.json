@@ -1,6 +1,6 @@
 {
   "name": "plan2api",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn the Claude plan you already have into a private, Anthropic-compatible text API that works with the official SDKs.",
   "type": "module",
   "bin": {

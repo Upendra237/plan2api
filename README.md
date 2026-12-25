@@ -19,9 +19,9 @@ disabled**. Callers authenticate with API keys that you create and can delete at
 
 ## Status
 
-Version `0.1.0` is on npm. Key management, the local server, background mode and the doctor command
-work. Streaming works in the code on `main` and comes with the next release. Tools and non-text
-content are not supported; see [Known limitations](#known-limitations).
+Key management, the local server, streaming, background mode and the doctor command work. Tools and
+non-text content are not supported; see [Known limitations](#known-limitations). What changed in each
+version is in the [changelog](CHANGELOG.md).
 
 ## Install
 
