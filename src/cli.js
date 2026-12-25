@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { showStatus, startInBackground, stopBackground } from './background.js';
+import { showStatus, startInBackground, stopBackground, watchStopRequest } from './background.js';
 import {
   claudeSupportsEffort,
   describeApiCredentials,
@@ -157,6 +157,7 @@ function waitForStop(handle, io) {
     const signals = ['SIGINT', 'SIGTERM'];
     const cleanup = () => {
       for (const signal of signals) process.off(signal, onSignal);
+      endWatch();
     };
     const onSignal = (signal) => {
       cleanup(); // a second Ctrl+C then ends the process immediately
@@ -164,6 +165,7 @@ function waitForStop(handle, io) {
       handle.shutdown().then(() => resolve(0));
     };
     for (const signal of signals) process.on(signal, onSignal);
+    const endWatch = watchStopRequest(() => onSignal('a stop request'));
     handle.closed.then(() => {
       cleanup();
       resolve(0);

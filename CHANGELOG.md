@@ -32,6 +32,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The same goes for API credentials in Claude Code's own settings files (`env` or `apiKeyHelper`).
   `doctor` says so when its test call was still billed to an API account, for example because Claude
   Code is logged in with a Claude Console account.
+- `plan2api stop` on Windows shuts the background server down cleanly, as on Linux and macOS: waiting
+  requests get a `503` instead of a broken connection, and no temporary folder is left behind.
 - `start --effort` now also works when `CLAUDE_CODE_EFFORT_LEVEL` is set, which used to win over it.
 
 ## [0.1.0] - 2026-11-02

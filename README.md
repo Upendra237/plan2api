@@ -201,8 +201,6 @@ your Claude Code login and are not billed to an API account by accident. Set
   Linux and macOS are covered by the automated tests that CI runs on Ubuntu, macOS and Windows
   (Node 20, 22 and 24), not by manual testing: background mode, `stop` and the systemd recipe have
   not been tried by hand outside Windows.
-- **`plan2api stop` on Windows** ends the background server and everything it started at once, so a
-  request that is in flight is cut off.
 - **It depends on Claude Code's command line** (`claude -p` and its options), which Anthropic can
   change in a new version. `plan2api doctor` is the first thing to run when something stops working.
 

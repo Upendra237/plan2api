@@ -36,6 +36,7 @@ import {
   startInBackground,
   stopBackground,
   terminateServer,
+  watchStopRequest,
   writePidRecord,
 } from '../src/background.js';
 import { main } from '../src/cli.js';
@@ -525,6 +526,42 @@ describe('terminateServer (with fakes)', () => {
       },
     });
     assert.deepEqual(killed, [555]);
+  });
+});
+
+describe('stopping a background server on Windows', () => {
+  const env = { PLAN2API_WATCH_STOP: '1' };
+
+  it('asks through a file, and the server that watches it can shut down by itself', async () => {
+    mkdirSync(getConfigDir(), { recursive: true });
+    let alive = true;
+    const endWatch = watchStopRequest(() => (alive = false), { env, pid: 555 });
+    await terminateServer(555, {
+      platform: 'win32',
+      graceful: true,
+      isAlive: () => alive,
+      taskkill: () => assert.fail('it stopped by itself'),
+    });
+    endWatch();
+    assert.deepEqual(readdirSync(getConfigDir()), [], 'the request is cleaned up');
+  });
+
+  it('ends the process tree when the server does not react', async () => {
+    mkdirSync(getConfigDir(), { recursive: true });
+    let alive = true;
+    let told = false;
+    const endWatch = watchStopRequest(() => (told = true), { env, pid: 556 });
+    await terminateServer(555, {
+      platform: 'win32',
+      graceful: true,
+      gracefulMs: 600,
+      isAlive: () => alive,
+      taskkill: async () => (alive = false),
+    });
+    endWatch();
+    assert.equal(alive, false);
+    assert.equal(told, false, 'a request for another process is ignored');
+    assert.deepEqual(readdirSync(getConfigDir()), []);
   });
 });
 
@@ -1058,6 +1095,7 @@ describe('background mode end to end (a real detached server; "claude" is just n
       assert.equal(stopped.code, 0, stopped.text);
       assert.match(stopped.text, new RegExp(`Stopped the background server \\(pid ${pid}\\)`));
       assert.equal(isProcessAlive(pid), false, 'the server process is gone');
+      assert.match(readFileSync(getLogPath(), 'utf8'), /shutting down/, 'it stopped by itself');
       assert.equal(existsSync(getPidPath()), false);
       assert.equal((await probePort(port, '127.0.0.1')).free, true, 'the port is free again');
 

@@ -369,12 +369,9 @@ terminal: on Linux and macOS it runs in its own session, and on Windows it has n
   another program is never touched: `stop` explains why it refused and leaves the pid file for you to
   look at. A stale pid file (the process is gone) is simply removed. Stopping when nothing runs is not
   an error.
-- **No leftover `claude` processes.** On Linux and macOS `stop` sends `SIGTERM`, so the server shuts
-  down gracefully: waiting requests get `503` and running Claude processes are killed (after 10
-  seconds it is killed outright together with its process group). Windows cannot signal a hidden
-  background process, so there `stop` ends the server and all of its child processes at once. A
-  request that was in flight is cut off, and its small temporary folder (`plan2api-…` in your temp
-  directory) may stay behind; it is safe to delete.
+- **No leftover `claude` processes.** `stop` asks the server to shut down: waiting requests get `503`
+  and running Claude processes are killed. If the server has not stopped after 10 seconds, it is
+  ended together with every process it started.
 - `start --background` refuses to start when the port is busy, or when a background server is
   already running (use `plan2api stop` first). Only one background server per data directory.
 

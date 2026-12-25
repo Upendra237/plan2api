@@ -28,11 +28,15 @@ const GRACEFUL_STOP_MS = 10_000;
 const FORCE_STOP_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 2_000;
 const LOG_TAIL_LINES = 15;
+const STOP_POLL_MS = 250;
+/** Set for a background server on Windows: the server then watches for a stop request file. */
+const WATCH_STOP_ENV = 'PLAN2API_WATCH_STOP';
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const getPidPath = () => path.join(getConfigDir(), 'server.pid');
 export const getLogPath = () => path.join(getConfigDir(), 'plan2api.log');
+const getStopPath = () => path.join(getConfigDir(), 'server.stop');
 
 /** `http://host:port`, with brackets around an IPv6 address. */
 export function formatUrl(host, port) {
@@ -272,6 +276,35 @@ export async function inspectServer({
 
 // --- ending a process ---------------------------------------------------------------------
 
+/** Asks the background server `pid` to stop, by leaving its pid in a file that it watches. */
+function requestStop(pid) {
+  writeFileSync(getStopPath(), String(pid), { mode: 0o600 });
+}
+
+function clearStopRequest() {
+  rmSync(getStopPath(), { force: true });
+}
+
+/**
+ * Calls `onStop` once when `plan2api stop` asks this process to stop. Only a background server on
+ * Windows watches, because a signal cannot reach it there. Returns a function that ends the watch.
+ */
+export function watchStopRequest(onStop, { env = process.env, pid = process.pid } = {}) {
+  if (env[WATCH_STOP_ENV] !== '1') return () => {};
+  const timer = setInterval(() => {
+    let text;
+    try {
+      text = readFileSync(getStopPath(), 'utf8');
+    } catch {
+      return; // No request.
+    }
+    if (text !== String(pid)) return;
+    clearInterval(timer);
+    onStop();
+  }, STOP_POLL_MS);
+  return () => clearInterval(timer);
+}
+
 /** Ends a process and its whole tree (the `claude` children) on Windows. */
 function taskkill(pid) {
   const exe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
@@ -285,7 +318,8 @@ function taskkill(pid) {
  * Ends the server `pid` and everything it started, so no `claude` process is left behind.
  *  - Linux/macOS: SIGTERM, which makes the server shut down gracefully and kill its own Claude
  *    runs. If it has not exited after 10 s it is killed, together with its process group.
- *  - Windows cannot signal a hidden background process, so the whole process tree is ended.
+ *  - Windows cannot signal a hidden background process. With `graceful` it is asked through a file
+ *    to shut down in the same way; otherwise, or after 10 s, the whole process tree is ended.
  */
 export async function terminateServer(pid, deps = {}) {
   const platform = deps.platform ?? process.platform;
@@ -304,6 +338,16 @@ export async function terminateServer(pid, deps = {}) {
   const cannotStop = () => new Plan2ApiError(`Could not stop process ${pid}.`);
 
   if (platform === 'win32') {
+    if (deps.graceful) {
+      try {
+        requestStop(pid);
+        if (await waitForExit(deps.gracefulMs ?? GRACEFUL_STOP_MS)) return;
+      } catch {
+        // The request could not be written: end the process instead.
+      } finally {
+        clearStopRequest();
+      }
+    }
     await (deps.taskkill ?? taskkill)(pid);
     if (!(await waitForExit(deps.forceMs ?? FORCE_STOP_MS))) throw cannotStop();
     return;
@@ -404,7 +448,11 @@ export async function startInBackground(options, io, deps = {}) {
       stdio: ['ignore', logFd, logFd],
       // The child runs with `dir` as its working directory, so it must be given the absolute
       // path: a relative PLAN2API_HOME would otherwise resolve to a different folder for it.
-      env: { ...process.env, PLAN2API_HOME: dir },
+      env: {
+        ...process.env,
+        PLAN2API_HOME: dir,
+        ...((deps.platform ?? process.platform) === 'win32' ? { [WATCH_STOP_ENV]: '1' } : {}),
+      },
     });
   } finally {
     closeSync(logFd);
@@ -507,7 +555,7 @@ export async function stopBackground(io, deps = {}) {
   }
 
   const { pid } = info.record;
-  await terminateServer(pid, deps);
+  await terminateServer(pid, { ...deps, graceful: true });
   removePidRecord();
   io.stdout.write(`Stopped the background server (pid ${pid}).\n`);
   return 0;
