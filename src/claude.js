@@ -365,6 +365,9 @@ function createStreamWatcher({ onStart, onText }) {
           start(message);
         } else if (type === 'content_block_delta' && delta?.type === 'text_delta') {
           send(delta.text);
+        } else if (type === 'message_delta' && delta?.stop_reason === 'refusal' && watcher.text) {
+          // Claude Code may ask once more, which cannot help after part of the text was passed on.
+          return 'stop';
         }
       }
       return verdict;
@@ -628,7 +631,10 @@ export function findAnsweringModel(events, modelUsage) {
   return busiest(listed, modelUsage);
 }
 
-/** The answer of a run that was stopped at its output limit: whatever Claude had written by then. */
+/**
+ * The answer of a run that was stopped, at its output limit or by a refusal: whatever Claude had
+ * written by then.
+ */
 function parseLimited(events) {
   const answers = events.filter((event) => event.type === 'assistant');
   const { id } = answers.at(-1)?.message ?? {};
@@ -639,8 +645,10 @@ function parseLimited(events) {
     .join('');
 
   const usage = { ...answers.at(-1)?.message?.usage };
+  let stopReason = 'max_tokens';
   for (const { type, event } of events) {
     if (type !== 'stream_event') continue;
+    if (event.delta?.stop_reason === 'refusal') stopReason = 'refusal';
     for (const [name, value] of Object.entries(event.message?.usage ?? event.usage ?? {})) {
       if (Number.isFinite(value)) usage[name] = value;
     }
@@ -649,7 +657,7 @@ function parseLimited(events) {
     text,
     usage: mapUsage(usage),
     model: findAnsweringModel(events),
-    stopReason: 'max_tokens',
+    stopReason,
   };
 }
 
@@ -659,6 +667,17 @@ function parseResult({ stdout, stderr, code, stopped }) {
   const result = events.findLast((event) => event.type === 'result');
 
   if (result) {
+    // Anthropic's API answers a refused request normally, with this stop reason. The text that Claude
+    // Code writes instead is about Claude Code, and any text before it is not meant to be used.
+    if (result.stop_reason === 'refusal') {
+      return {
+        text: '',
+        usage: mapUsage(result.usage),
+        model: findAnsweringModel(events, result.modelUsage),
+        apiKeySource: findApiKeySource(events),
+        stopReason: 'refusal',
+      };
+    }
     if (result.is_error) {
       throw new ClaudeError(
         'failed',
@@ -707,7 +726,8 @@ function removeDir(dir) {
  * model name and an effort level from EFFORT_LEVELS. Resolves to
  * `{ text, usage: { input_tokens, output_tokens }, model, stopReason }`, where `model` is the ID of
  * the model that really answered (undefined if Claude Code did not say). With `maxTokens` the answer
- * is cut off at that many output tokens, and `stopReason` is then "max_tokens". `apiKeySource` is
+ * is cut off at that many output tokens, and `stopReason` is then "max_tokens". It is "refusal", with
+ * no text, when Claude refused to answer. `apiKeySource` is
  * set when a finished run was billed to an API account instead of the plan.
  *
  * With `stream: { onStart, onText }` the text is also passed on while Claude writes it (see

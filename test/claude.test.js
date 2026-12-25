@@ -230,6 +230,16 @@ describe('output limit (maxTokens)', () => {
   });
 });
 
+describe('refusals', () => {
+  it('are an answer without text, not an error', async () => {
+    restore = withMode('refusal');
+    const result = await runClaude({ prompt: 'hi' }, { resolveClaude: fakeClaude });
+    assert.equal(result.text, '');
+    assert.equal(result.stopReason, 'refusal');
+    assert.equal(result.model, 'claude-fake-1');
+  });
+});
+
 describe('streaming', () => {
   /** Runs the fake and records what is passed on, in order. */
   async function run(mode, options = {}) {
@@ -272,6 +282,13 @@ describe('streaming', () => {
     assert.deepEqual(seen.slice(1), ['one']);
     assert.ok(error instanceof ClaudeError);
     assert.match(error.message, /broke in the middle/);
+  });
+
+  it('ends with the stop reason "refusal" when Claude refuses in the middle', async () => {
+    const { seen, text, stopReason } = await run('refusal');
+    assert.deepEqual(seen.slice(1), ['Well']);
+    assert.equal(text, 'Well');
+    assert.equal(stopReason, 'refusal');
   });
 
   it('never passes on an error message of Claude Code as an answer', async () => {

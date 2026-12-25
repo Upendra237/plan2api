@@ -309,6 +309,8 @@ echo $data['content'][0]['text'], "\n";
   think, so a very small limit can leave little or no text: if an answer is cut short, raise it. For
   models whose thinking can be turned off, a limit of 1024 or less turns it off. Without
   `max_tokens`, Claude Code's own limit applies.
+- `stop_reason`: `end_turn`, `max_tokens`, or `refusal` when Claude refused to answer. A refused
+  request has an empty text, or in a stream the text sent before the refusal.
 - `stream`: see [Streaming](#streaming).
 - `usage`: taken from Claude Code. `input_tokens` includes cached tokens.
 

@@ -21,6 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   towards the limit, as in Anthropic's API, so raise `max_tokens` if answers are now cut short.
 - Answers come back as soon as Claude has finished, without waiting for Claude Code to exit, which can
   take more than a second.
+- A request that Claude refuses is answered with `"stop_reason": "refusal"` and no text, as in
+  Anthropic's API. It was a `500` error, which the SDKs send again.
 
 ### Fixed
 

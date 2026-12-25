@@ -211,6 +211,21 @@ function respond(stdin) {
       emit(init(MAIN), messageStart(), textDelta('one'), messageStart(), textDelta('another'));
       setInterval(() => {}, 1000);
       break;
+    case 'refusal':
+      // As Claude Code 2.1.358 does it: the refused text, one more attempt, then an error of its own.
+      emit(
+        init(MAIN),
+        messageStart(),
+        textDelta('Well'),
+        message('msg_1', 'Well'),
+        messageDelta('refusal', 1),
+        messageStart(),
+        message('msg_2', 'API Error: flagged', { model: '<synthetic>', stop_reason: 'refusal' }),
+        messageDelta('refusal', 1),
+        result('API Error: flagged', { is_error: true, stop_reason: 'refusal' }),
+      );
+      process.exit(1);
+      break;
     case 'stream-login-error':
       // Claude Code writes its own errors as an assistant message with a made-up model.
       emit(
