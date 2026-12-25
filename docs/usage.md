@@ -566,14 +566,18 @@ Do not share your login, or give access to other people or customers through a p
 
 ## API keys on your machine
 
-Claude Code prefers `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` over your login when it runs
-non-interactively, and bills that API account. plan2api leaves both out when it starts Claude Code,
-and `start` and `doctor` say so when one is set. To use them on purpose, set
-`PLAN2API_USE_API_KEY=1` before starting plan2api.
+Claude Code prefers an API key over your login when it runs non-interactively, and bills that API
+account. plan2api ignores these, so requests use your Claude Code login:
 
-This covers environment variables only. Credentials set up inside Claude Code itself (an
-`apiKeyHelper`, or a login with a Claude Console account) still apply: run `claude` and type
-`/status` to see which one is in use.
+- `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` in the environment. `start` and `doctor` say so when
+  one is set.
+- The same two under `env` in Claude Code's own settings files, and an `apiKeyHelper` there.
+
+To use them on purpose, set `PLAN2API_USE_API_KEY=1` before starting plan2api.
+
+Two things can still bill an API account: a Claude Code login with a Claude Console account, and
+settings that your organization manages. `plan2api doctor` tells you when its test call used an API
+key.
 
 ## Troubleshooting
 

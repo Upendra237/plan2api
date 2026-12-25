@@ -154,6 +154,13 @@ function respond(stdin) {
       // The plain `json` format: one result object, with no init or assistant events.
       emit(result('hi', { modelUsage: { [HELPER]: usage(500, 3), [MAIN]: usage(140, 20) } }));
       break;
+    case 'console-login':
+      // Logged in with a Claude Console account, which bills an API key.
+      emit({ ...init(MAIN), apiKeySource: '/login managed key' }, assistant(MAIN), result('hi'));
+      break;
+    case 'plan-login':
+      emit({ ...init(MAIN), apiKeySource: 'none' }, assistant(MAIN), result('hi'));
+      break;
     case 'init-only':
       emit(init(MAIN), result('hi'));
       break;

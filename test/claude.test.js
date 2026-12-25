@@ -96,6 +96,32 @@ describe('API credentials in the environment', () => {
   });
 });
 
+describe('API credentials in the settings of Claude Code', () => {
+  it('are emptied on the command line unless PLAN2API_USE_API_KEY=1', () => {
+    const args = buildClaudeArgs({ env: {} });
+    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
+      env: { ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' },
+      apiKeyHelper: '',
+    });
+    assert.equal(
+      buildClaudeArgs({ env: { PLAN2API_USE_API_KEY: '1' } }).includes('--settings'),
+      false,
+    );
+  });
+
+  it('are reported when Claude Code still used one', async () => {
+    const source = async (mode) => {
+      restore = withMode(mode);
+      const { apiKeySource } = await runClaude({ prompt: 'hi' }, { resolveClaude: fakeClaude });
+      restore();
+      return apiKeySource;
+    };
+    assert.equal(await source('console-login'), '/login managed key');
+    assert.equal(await source('plan-login'), undefined);
+    assert.equal(await source('init-only'), undefined);
+  });
+});
+
 describe('buildClaudeArgs', () => {
   it('is entirely fixed: tools off, JSON output, no session, no prompt', () => {
     const args = buildClaudeArgs();
@@ -112,6 +138,8 @@ describe('buildClaudeArgs', () => {
       '--no-session-persistence',
       '--system-prompt-file',
       '../system-prompt.txt',
+      '--settings',
+      '{"env":{"ANTHROPIC_API_KEY":"","ANTHROPIC_AUTH_TOKEN":""},"apiKeyHelper":""}',
     ]);
     assert.equal(args[args.indexOf('--tools') + 1], '', '--tools must be followed by ""');
   });

@@ -7,6 +7,7 @@ import {
   getClaudeVersion as defaultGetClaudeVersion,
   INSTALL_COMMAND,
   runClaude as defaultRunClaude,
+  usesApiCredentials,
 } from './claude.js';
 import {
   formatDuration,
@@ -58,14 +59,17 @@ async function checkLogin({ call, installed, runClaude }) {
 
   const started = performance.now();
   try {
-    const { text } = await runClaude({
+    const { text, apiKeySource } = await runClaude({
       prompt: LOGIN_TEST_PROMPT,
       timeoutMs: LOGIN_TEST_TIMEOUT_MS,
     });
     if (text.trim().length === 0)
       throw new ClaudeError('failed', 'Claude returned an empty answer.');
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    return pass(`Logged in (text-only test call succeeded in ${seconds}s)`);
+    return {
+      ...pass(`Logged in (text-only test call succeeded in ${seconds}s)`),
+      apiKeySource,
+    };
   } catch (err) {
     const timedOut = err instanceof ClaudeError && err.code === 'timeout';
     return fail(
@@ -185,15 +189,25 @@ export async function runDoctor(
   results.push(checkNode(deps.nodeVersion));
   const claude = await checkClaude(deps.getClaudeVersion);
   results.push(claude);
-  results.push(
-    await checkLogin({
-      call,
-      installed: claude.installed === true,
-      runClaude: deps.runClaude ?? defaultRunClaude,
-    }),
-  );
+  const login = await checkLogin({
+    call,
+    installed: claude.installed === true,
+    runClaude: deps.runClaude ?? defaultRunClaude,
+  });
+  results.push(login);
   const credentials = describeApiCredentials();
   if (credentials) results.push(skip(credentials));
+  if (login.apiKeySource && !(credentials && usesApiCredentials())) {
+    const fix = usesApiCredentials()
+      ? ''
+      : '. To use your plan, run "claude", type /login and pick your Claude account';
+    results.push(
+      skip(
+        `Claude Code used an API key (${login.apiKeySource}): requests are billed to that API ` +
+          `account, not your Claude plan${fix}`,
+      ),
+    );
+  }
   results.push(checkDataDir());
   const background = await inspectBackground(deps.inspectServer ?? defaultInspectServer);
   results.push(checkBackground(background, deps.now?.()));

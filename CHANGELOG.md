@@ -25,6 +25,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are no longer passed to Claude Code. With either one
   set, `claude -p` billed that API account instead of using your Claude plan, without saying so.
   `start` and `doctor` now say when they ignore one. Set `PLAN2API_USE_API_KEY=1` to use it anyway.
+- The same goes for API credentials in Claude Code's own settings files (`env` or `apiKeyHelper`).
+  `doctor` says so when its test call was still billed to an API account, for example because Claude
+  Code is logged in with a Claude Console account.
 
 ## [0.1.0] - 2026-11-02
 

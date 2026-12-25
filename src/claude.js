@@ -68,6 +68,19 @@ const BASE_ARGS = Object.freeze([
   '--no-session-persistence',
 ]);
 
+/**
+ * Claude Code's own settings can also hold API credentials (under "env", or as an "apiKeyHelper"
+ * command), and they too win over the logged-in plan. Command-line settings win over those files, so
+ * this empties the credentials and leaves every other setting alone.
+ */
+const NO_API_CREDENTIALS_ARGS = Object.freeze([
+  '--settings',
+  JSON.stringify({
+    env: Object.fromEntries(API_CREDENTIAL_VARS.map((name) => [name, ''])),
+    apiKeyHelper: '',
+  }),
+]);
+
 /** Prints the API's own events: the text as it is written, and why the answer ended. */
 const PARTIAL_MESSAGES_ARG = '--include-partial-messages';
 
@@ -110,10 +123,17 @@ export function isEffortLevel(effort) {
  * The full, fixed argument list for `claude`. `effort` is optional and, when given, must be one
  * of EFFORT_LEVELS; without it no effort argument is passed and Claude Code uses its own default.
  * `maxTokens` itself travels in the environment (see buildClaudeEnv). `stream` asks for the text as
- * it is written.
+ * it is written. API credentials are switched off unless `env` has PLAN2API_USE_API_KEY=1.
  */
-export function buildClaudeArgs({ model, effort, maxTokens, stream = false } = {}) {
+export function buildClaudeArgs({
+  model,
+  effort,
+  maxTokens,
+  stream = false,
+  env = process.env,
+} = {}) {
   const args = [...BASE_ARGS, '--system-prompt-file', SYSTEM_PROMPT_FILE];
+  if (!usesApiCredentials(env)) args.push(...NO_API_CREDENTIALS_ARGS);
   if (stream || maxTokens !== undefined) args.push(PARTIAL_MESSAGES_ARG);
   if (effort !== undefined) {
     if (!isEffortLevel(effort)) {
@@ -242,6 +262,17 @@ export function buildClaudeEnv(env = process.env, platform = process.platform, {
     if (maxTokens <= MIN_THINKING_TOKENS) result.MAX_THINKING_TOKENS = '0';
   }
   return result;
+}
+
+/**
+ * The API key that Claude Code said it used, as it names it (for example "/login managed key" for a
+ * login with a Claude Console account), or undefined when it used the plan or did not say.
+ */
+function findApiKeySource(events) {
+  const init = events.find((event) => event.type === 'system' && event.subtype === 'init');
+  const source = init?.apiKeySource;
+  if (typeof source !== 'string' || ['', 'none', 'oauth'].includes(source)) return undefined;
+  return singleLine(source, 100);
 }
 
 /** One line saying what happens to API credentials in `env`, or null when there are none. */
@@ -625,6 +656,7 @@ function parseResult({ stdout, stderr, code, stopped }) {
       text: result.result,
       usage: mapUsage(result.usage),
       model: findAnsweringModel(events, result.modelUsage),
+      apiKeySource: findApiKeySource(events),
       stopReason: result.stop_reason === 'max_tokens' ? 'max_tokens' : 'end_turn',
     };
   }
@@ -653,7 +685,8 @@ function removeDir(dir) {
  * model name and an effort level from EFFORT_LEVELS. Resolves to
  * `{ text, usage: { input_tokens, output_tokens }, model, stopReason }`, where `model` is the ID of
  * the model that really answered (undefined if Claude Code did not say). With `maxTokens` the answer
- * is cut off at that many output tokens, and `stopReason` is then "max_tokens".
+ * is cut off at that many output tokens, and `stopReason` is then "max_tokens". `apiKeySource` is
+ * set when a finished run was billed to an API account instead of the plan.
  *
  * With `stream: { onStart, onText }` the text is also passed on while Claude writes it (see
  * createStreamWatcher). An error can then still follow after part of the text.

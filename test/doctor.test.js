@@ -74,6 +74,20 @@ describe('runDoctor', () => {
     assert.equal(typeof calls[0].prompt, 'string');
   });
 
+  it('says so when Claude Code bills an API account instead of the plan', async () => {
+    const reply = { text: 'ok', usage: { input_tokens: 1, output_tokens: 1 } };
+    const { code, output } = await doctor(
+      {},
+      { runClaude: async () => ({ ...reply, apiKeySource: '/login managed key' }) },
+    );
+    assert.equal(code, 0);
+    assert.match(
+      output,
+      /- Claude Code used an API key \(\/login managed key\): requests are billed/,
+    );
+    assert.doesNotMatch((await doctor()).output, /billed/);
+  });
+
   it('says how many keys there are, and how to make one when there are none', async () => {
     const { output } = await doctor();
     assert.match(output, /0 keys - create one with: plan2api create <name>/);
