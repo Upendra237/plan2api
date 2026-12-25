@@ -43,6 +43,9 @@ function withMode(mode, extraEnv = {}) {
   };
 }
 
+const OPTED_IN = { PLAN2API_USE_API_KEY: '1' };
+const settingsOf = (args) => JSON.parse(args[args.indexOf('--settings') + 1]);
+
 /** Waits until a run's temporary directory is deleted, which happens when its process has ended. */
 async function untilGone(dir) {
   for (let i = 0; i < 100 && existsSync(dir); i += 1) {
@@ -107,14 +110,11 @@ describe('API credentials in the environment', () => {
 describe('API credentials in the settings of Claude Code', () => {
   it('are emptied on the command line unless PLAN2API_USE_API_KEY=1', () => {
     const args = buildClaudeArgs({ env: {} });
-    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
+    assert.deepEqual(settingsOf(args), {
       env: { ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' },
       apiKeyHelper: '',
     });
-    assert.equal(
-      buildClaudeArgs({ env: { PLAN2API_USE_API_KEY: '1' } }).includes('--settings'),
-      false,
-    );
+    assert.equal(buildClaudeArgs({ env: OPTED_IN }).includes('--settings'), false);
   });
 
   it('are reported when Claude Code still used one', async () => {
@@ -168,25 +168,19 @@ describe('buildClaudeArgs', () => {
 describe('output limit (maxTokens)', () => {
   const run = (options) => runClaude({ prompt: 'hi', ...options }, { resolveClaude: fakeClaude });
 
-  it('is passed in the environment and asks for the event that reports it', () => {
-    const args = buildClaudeArgs({ maxTokens: 5000 });
-    assert.deepEqual(
-      args.filter((arg) => !buildClaudeArgs().includes(arg)),
-      ['--include-partial-messages'],
-    );
-    assert.deepEqual(buildClaudeEnv({ PATH: '/bin' }, 'linux', { maxTokens: 5000 }), {
-      PATH: '/bin',
-      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '5000',
-    });
+  it('is passed in the settings and asks for the event that reports it', () => {
+    const args = buildClaudeArgs({ maxTokens: 5000, env: OPTED_IN });
+    assert.ok(args.includes('--include-partial-messages'));
+    assert.deepEqual(settingsOf(args), { env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '5000' } });
   });
 
   it('turns thinking off when there is no room for the smallest thinking budget', () => {
     const thinking = (maxTokens) =>
-      buildClaudeEnv({ MAX_THINKING_TOKENS: '9000' }, 'linux', { maxTokens }).MAX_THINKING_TOKENS;
+      settingsOf(buildClaudeArgs({ maxTokens })).env.MAX_THINKING_TOKENS;
     assert.equal(thinking(1), '0');
     assert.equal(thinking(1024), '0');
-    assert.equal(thinking(1025), '9000');
-    assert.equal(thinking(undefined), '9000');
+    assert.equal(thinking(1025), undefined);
+    assert.equal(thinking(undefined), undefined);
   });
 
   it('returns the cut answer and stops Claude Code instead of letting it continue', async () => {
@@ -316,11 +310,16 @@ describe('effort level argument', () => {
       assert.deepEqual(effortArgs(args), [`--effort=${level}`]);
       assert.equal(args.length, buildClaudeArgs().length + 1, level);
       assert.deepEqual(
-        args.filter((arg) => !arg.startsWith('--effort')),
-        buildClaudeArgs(),
-        'every other argument is unchanged',
+        args.filter((arg) => !arg.startsWith('--effort')).slice(0, -1),
+        buildClaudeArgs().slice(0, -1),
+        'every other argument but the settings is unchanged',
       );
     }
+  });
+
+  it('also sets the variable that would win over the argument', () => {
+    const args = buildClaudeArgs({ effort: 'low', env: OPTED_IN });
+    assert.deepEqual(settingsOf(args), { env: { CLAUDE_CODE_EFFORT_LEVEL: 'low' } });
   });
 
   it('works together with a model', () => {

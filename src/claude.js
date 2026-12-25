@@ -71,17 +71,29 @@ const BASE_ARGS = Object.freeze([
 ]);
 
 /**
- * Claude Code's own settings can also hold API credentials (under "env", or as an "apiKeyHelper"
- * command), and they too win over the logged-in plan. Command-line settings win over those files, so
- * this empties the credentials and leaves every other setting alone.
+ * The `--settings` argument, or none when there is nothing to set. Settings on the command line win
+ * over the environment and over Claude Code's settings files, and leave every other setting alone.
+ *   - API credentials are emptied. Settings files can hold them too (under "env", or as an
+ *     "apiKeyHelper" command), and they would win over the logged-in plan.
+ *   - `effort` is repeated here because CLAUDE_CODE_EFFORT_LEVEL would win over --effort.
+ *   - `maxTokens` limits the output. A limit with no room for the smallest thinking budget also turns
+ *     thinking off, because the API refuses a budget that is not below the limit. Models that always
+ *     think ignore that, and their thinking counts towards the limit.
  */
-const NO_API_CREDENTIALS_ARGS = Object.freeze([
-  '--settings',
-  JSON.stringify({
-    env: Object.fromEntries(API_CREDENTIAL_VARS.map((name) => [name, ''])),
-    apiKeyHelper: '',
-  }),
-]);
+function settingsArgs({ effort, maxTokens, env }) {
+  const values = {};
+  if (effort !== undefined) values.CLAUDE_CODE_EFFORT_LEVEL = effort;
+  if (maxTokens !== undefined) {
+    values.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(maxTokens);
+    if (maxTokens <= MIN_THINKING_TOKENS) values.MAX_THINKING_TOKENS = '0';
+  }
+  const settings = { env: values };
+  if (!usesApiCredentials(env)) {
+    for (const name of API_CREDENTIAL_VARS) values[name] = '';
+    settings.apiKeyHelper = '';
+  }
+  return Object.keys(values).length > 0 ? ['--settings', JSON.stringify(settings)] : [];
+}
 
 /** Prints the API's own events: the text as it is written, and why the answer ended. */
 const PARTIAL_MESSAGES_ARG = '--include-partial-messages';
@@ -124,7 +136,7 @@ export function isEffortLevel(effort) {
 /**
  * The full, fixed argument list for `claude`. `effort` is optional and, when given, must be one
  * of EFFORT_LEVELS; without it no effort argument is passed and Claude Code uses its own default.
- * `maxTokens` itself travels in the environment (see buildClaudeEnv). `stream` asks for the text as
+ * `maxTokens` itself travels in the settings (see settingsArgs). `stream` asks for the text as
  * it is written. API credentials are switched off unless `env` has PLAN2API_USE_API_KEY=1.
  */
 export function buildClaudeArgs({
@@ -135,7 +147,6 @@ export function buildClaudeArgs({
   env = process.env,
 } = {}) {
   const args = [...BASE_ARGS, '--system-prompt-file', SYSTEM_PROMPT_FILE];
-  if (!usesApiCredentials(env)) args.push(...NO_API_CREDENTIALS_ARGS);
   if (stream || maxTokens !== undefined) args.push(PARTIAL_MESSAGES_ARG);
   if (effort !== undefined) {
     if (!isEffortLevel(effort)) {
@@ -146,6 +157,7 @@ export function buildClaudeArgs({
     }
     args.push(`--effort=${EFFORT_LEVELS.find((level) => level === effort)}`);
   }
+  args.push(...settingsArgs({ effort, maxTokens, env }));
   if (model !== undefined) {
     if (!isValidModel(model)) {
       throw new ClaudeError(
@@ -250,20 +262,12 @@ export function findApiCredentials(env = process.env, platform = process.platfor
  * The environment for `claude`. In `-p` mode Claude Code always prefers an API key from the
  * environment over the logged-in plan, and bills it without asking. plan2api exists to use the
  * plan, so those variables are left out unless PLAN2API_USE_API_KEY=1.
- *
- * `maxTokens` limits the output. A limit with no room for the smallest thinking budget also turns
- * thinking off, because the API refuses a budget that is not below the limit. Models that always
- * think ignore that, and their thinking counts towards the limit.
  */
-export function buildClaudeEnv(env = process.env, platform = process.platform, { maxTokens } = {}) {
-  const result = usesApiCredentials(env)
-    ? { ...env }
-    : Object.fromEntries(Object.entries(env).filter(([name]) => !isApiCredential(name, platform)));
-  if (maxTokens !== undefined) {
-    result.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(maxTokens);
-    if (maxTokens <= MIN_THINKING_TOKENS) result.MAX_THINKING_TOKENS = '0';
-  }
-  return result;
+export function buildClaudeEnv(env = process.env, platform = process.platform) {
+  if (usesApiCredentials(env)) return { ...env };
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !isApiCredential(name, platform)),
+  );
 }
 
 /**
@@ -375,7 +379,7 @@ function createStreamWatcher({ onStart, onText }) {
  * 'stop' the process is killed and the output so far is returned with `stopped: true`. On 'done' the
  * output is returned at once and the process may exit by itself; `exited` resolves when it has.
  */
-function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch, exitGraceMs }) {
+function execute({ file, args, input, cwd, timeoutMs, signal, spawn, watch, exitGraceMs }) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let timedOut = false;
@@ -419,7 +423,7 @@ function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch,
     try {
       child = spawn(file, args, {
         cwd,
-        env: env ?? buildClaudeEnv(),
+        env: buildClaudeEnv(),
         shell: false,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -736,7 +740,6 @@ export async function runClaude(
       args: [...prefixArgs, ...args],
       input: prompt,
       cwd: work,
-      env: buildClaudeEnv(process.env, process.platform, { maxTokens }),
       timeoutMs,
       signal,
       spawn: deps.spawn ?? nodeSpawn,
