@@ -21,6 +21,8 @@ const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const VERSION_TIMEOUT_MS = 15_000;
 const KILL_GRACE_MS = 2_000;
+/** How long Claude Code may take to exit by itself after it gave its result. */
+const EXIT_GRACE_MS = 5_000;
 const NEWLINE = 0x0a;
 
 // The system prompt lives next to (not inside) the empty working directory, so the
@@ -294,12 +296,13 @@ function messageText(message) {
 }
 
 /**
- * Decides what to do with one event of a run that prints partial messages: 'skip' it, 'keep' it, or
- * keep it and 'stop' because the output limit was reached. Claude Code must be stopped there: left
- * alone it asks Claude to continue three more times, each on the user's plan, and then reports an
- * error.
+ * Decides what to do with one event: 'skip' it, 'keep' it, or keep it as the last one that matters.
+ * 'done' means that the result is there; Claude Code can take more than a second to exit after it.
+ * 'stop' means that the output limit was reached. Claude Code must be stopped there: left alone it
+ * asks Claude to continue three more times, each on the user's plan, and then reports an error.
  */
 function watchEvent(event) {
+  if (event?.type === 'result') return 'done';
   if (event?.type === 'assistant') {
     // Only set here when Claude Code fell back to a request without streaming.
     return event.message?.stop_reason === 'max_tokens' ? 'stop' : 'keep';
@@ -368,10 +371,11 @@ function createStreamWatcher({ onStart, onText }) {
 
 /**
  * Starts `file args...` (never through a shell), feeds it `input`, and collects its output.
- * `watch`, when given, sees each line as it arrives and answers 'keep', 'skip' or 'stop'. On 'stop'
- * the process is killed and the output so far is returned with `stopped: true`.
+ * `watch`, when given, sees each line as it arrives and answers 'keep', 'skip', 'done' or 'stop'. On
+ * 'stop' the process is killed and the output so far is returned with `stopped: true`. On 'done' the
+ * output is returned at once and the process may exit by itself; `exited` resolves when it has.
  */
-function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch }) {
+function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch, exitGraceMs }) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let timedOut = false;
@@ -380,10 +384,14 @@ function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch 
     let stderrBytes = 0;
     let tooMuchOutput = false;
     let stopped = false;
+    let done = false;
+    let markExited;
+    const exited = new Promise((resolveExited) => (markExited = resolveExited));
     let unfinishedLine = [];
     const stdout = [];
     const stderr = [];
     let graceTimer;
+    let exitTimer;
 
     const finish = (fn, value) => {
       if (settled) return;
@@ -402,6 +410,7 @@ function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch 
     const output = (code) => ({
       code,
       stopped,
+      exited,
       stdout: Buffer.concat(stdout).toString('utf8'),
       stderr: Buffer.concat(stderr).toString('utf8'),
     });
@@ -463,13 +472,20 @@ function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch 
     const keepWatched = (line) => {
       const verdict = watch(line.toString('utf8'));
       if (verdict !== 'skip') keep(line);
-      if (verdict !== 'stop' || tooMuchOutput) return;
+      if (tooMuchOutput) return;
+      if (verdict === 'done') {
+        done = true;
+        finish(resolve, output(null));
+        exitTimer = setTimeout(() => child.kill('SIGKILL'), exitGraceMs);
+        return;
+      }
+      if (verdict !== 'stop') return;
       stopped = true;
       clearTimeout(timer);
       kill();
     };
     child.stdout.on('data', (chunk) => {
-      if (stopped || tooMuchOutput) return;
+      if (done || stopped || tooMuchOutput) return;
       if (!watch) {
         keep(chunk);
         return;
@@ -479,7 +495,7 @@ function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch 
         const line = Buffer.concat([...unfinishedLine, chunk.subarray(start, end + 1)]);
         unfinishedLine = [];
         keepWatched(line);
-        if (stopped || tooMuchOutput) return;
+        if (done || stopped || tooMuchOutput) return;
       }
       if (start < chunk.length) unfinishedLine.push(chunk.subarray(start));
     });
@@ -488,6 +504,8 @@ function execute({ file, args, input, cwd, env, timeoutMs, signal, spawn, watch 
       if (stderrBytes <= MAX_STDERR_BYTES) stderr.push(chunk);
     });
     child.on('close', (code) => {
+      clearTimeout(exitTimer);
+      markExited();
       if (!stopped && unfinishedLine.length > 0) keep(Buffer.concat(unfinishedLine));
       if (stopped) finish(resolve, output(code));
       else if (timedOut) finish(reject, timeoutError());
@@ -709,6 +727,7 @@ export async function runClaude(
 
   const root = mkdtempSync(path.join(tmpdir(), 'plan2api-'));
   const work = path.join(root, 'work');
+  let exited = Promise.resolve();
   try {
     mkdirSync(work);
     writeFileSync(path.join(root, 'system-prompt.txt'), systemPrompt, { mode: 0o600 });
@@ -721,10 +740,10 @@ export async function runClaude(
       timeoutMs,
       signal,
       spawn: deps.spawn ?? nodeSpawn,
-      watch:
-        watcher?.watch ??
-        (maxTokens === undefined ? undefined : (line) => watchEvent(parseEvents(line)[0])),
+      exitGraceMs: deps.exitGraceMs ?? EXIT_GRACE_MS,
+      watch: watcher?.watch ?? ((line) => watchEvent(parseEvents(line)[0])),
     });
+    ({ exited } = output);
     if (watcher?.restarted) {
       throw new ClaudeError(
         'failed',
@@ -738,7 +757,8 @@ export async function runClaude(
     if (!watcher.text) watcher.send(result.text);
     return { ...result, text: watcher.text };
   } finally {
-    removeDir(root);
+    // Windows cannot delete the working directory of a process that is still running.
+    exited.then(() => removeDir(root));
   }
 }
 

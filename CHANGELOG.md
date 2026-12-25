@@ -19,6 +19,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `max_tokens` is now enforced. It was accepted but ignored, so an answer could be any length. An
   answer that reaches the limit is cut there and has `"stop_reason": "max_tokens"`. Thinking counts
   towards the limit, as in Anthropic's API, so raise `max_tokens` if answers are now cut short.
+- Answers come back as soon as Claude has finished, without waiting for Claude Code to exit, which can
+  take more than a second.
 
 ### Fixed
 

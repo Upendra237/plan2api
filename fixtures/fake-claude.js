@@ -161,6 +161,13 @@ function respond(stdin) {
     case 'plan-login':
       emit({ ...init(MAIN), apiKeySource: 'none' }, assistant(MAIN), result('hi'));
       break;
+    case 'slow-exit': {
+      // Gives its result and then does not exit by itself.
+      const { pid } = process;
+      emit(init(MAIN), assistant(MAIN), result(JSON.stringify({ pid, cwd: process.cwd() })));
+      setInterval(() => {}, 1000);
+      break;
+    }
     case 'init-only':
       emit(init(MAIN), result('hi'));
       break;

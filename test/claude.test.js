@@ -43,6 +43,14 @@ function withMode(mode, extraEnv = {}) {
   };
 }
 
+/** Waits until a run's temporary directory is deleted, which happens when its process has ended. */
+async function untilGone(dir) {
+  for (let i = 0; i < 100 && existsSync(dir); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(existsSync(dir), false);
+}
+
 let restore = () => {};
 afterEach(() => restore());
 
@@ -528,7 +536,19 @@ describe('runClaude (against a fake claude process)', () => {
     const { report } = await run({ prompt: 'hi' });
     assert.match(report.cwd, /plan2api-/);
     assert.deepEqual(report.entries, []);
-    assert.equal(existsSync(report.cwd), false);
+    await untilGone(report.cwd);
+  });
+
+  it('answers as soon as the result is there, and ends a process that does not exit', async () => {
+    restore = withMode('slow-exit');
+    const { text } = await runClaude(
+      { prompt: 'hi' },
+      { resolveClaude: fakeClaude, exitGraceMs: 300 },
+    );
+    const { pid, cwd } = JSON.parse(text);
+    assert.equal(existsSync(cwd), true, 'the process was still running when the answer came');
+    await untilGone(cwd);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   });
 
   it('uses a text-only default system prompt, or the one given', async () => {
