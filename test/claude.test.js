@@ -200,6 +200,65 @@ describe('output limit (maxTokens)', () => {
   });
 });
 
+describe('streaming', () => {
+  /** Runs the fake and records what is passed on, in order. */
+  async function run(mode, options = {}) {
+    restore = withMode(mode);
+    const seen = [];
+    const stream = {
+      onStart: (info) => seen.push(info),
+      onText: (text) => seen.push(text),
+    };
+    const outcome = await runClaude(
+      { prompt: 'hi', stream, timeoutMs: 20_000, ...options },
+      { resolveClaude: fakeClaude },
+    ).catch((error) => ({ error }));
+    return { seen, ...outcome };
+  }
+  const started = { model: 'claude-fake-1', usage: { input_tokens: 15, output_tokens: 1 } };
+
+  it('passes on the text as it arrives, without the thinking', async () => {
+    const { seen, text, stopReason } = await run('stream');
+    assert.deepEqual(seen, [started, 'Hé', 'llo']);
+    assert.equal(text, 'Héllo');
+    assert.equal(stopReason, 'end_turn');
+  });
+
+  it('stops at the output limit', async () => {
+    const { seen, text, stopReason } = await run('limit-reached', { maxTokens: 2 });
+    assert.equal(seen.at(-1), 'one two');
+    assert.equal(text, 'one two');
+    assert.equal(stopReason, 'max_tokens');
+  });
+
+  it('sends only the missing rest when a broken stream was completed another way', async () => {
+    const { seen, text } = await run('stream-fallback');
+    assert.deepEqual(seen.slice(1), ['one', ' two']);
+    assert.equal(text, 'one two');
+  });
+
+  it('fails instead of mixing two answers when the answer is started again', async () => {
+    const { seen, error } = await run('stream-restarted');
+    assert.deepEqual(seen.slice(1), ['one']);
+    assert.ok(error instanceof ClaudeError);
+    assert.match(error.message, /broke in the middle/);
+  });
+
+  it('never passes on an error message of Claude Code as an answer', async () => {
+    const { seen, error } = await run('stream-login-error');
+    assert.deepEqual(seen, []);
+    assert.match(error.message, /Please run \/login/);
+  });
+
+  it('sends the whole text at once when Claude Code reports no partial text', async () => {
+    const { seen } = await run('init-only');
+    assert.deepEqual(
+      seen.map((item) => item.model ?? item),
+      ['claude-fake-1', 'hi'],
+    );
+  });
+});
+
 describe('effort level argument', () => {
   const effortArgs = (args) => args.filter((arg) => arg.startsWith('--effort'));
 

@@ -165,18 +165,40 @@ Errors use Anthropic's error shape, with the matching status code:
 { "type": "error", "error": { "type": "invalid_request_error", "message": "..." } }
 ```
 
-| Status | `error.type`            | When                                                                 |
-| ------ | ----------------------- | -------------------------------------------------------------------- |
-| 400    | `invalid_request_error` | Bad JSON, `stream: true`, `tools`, non-text blocks, a bad model name |
-| 401    | `authentication_error`  | Missing, wrong, or deleted API key                                   |
-| 404    | `not_found_error`       | Unknown path, or Claude Code does not know the model                 |
-| 405    | `invalid_request_error` | Wrong method: `POST` for `/v1/messages`, `GET` for `/health`         |
-| 413    | `request_too_large`     | Request body over 1 MB                                               |
-| 429    | `rate_limit_error`      | Over `--rate-limit`, or the queue is full (see `retry-after`)        |
-| 500    | `api_error`             | Claude Code failed, is not logged in, or the key file is unreadable  |
-| 504    | `timeout_error`         | Claude took longer than `--timeout`                                  |
+| Status | `error.type`            | When                                                                |
+| ------ | ----------------------- | ------------------------------------------------------------------- |
+| 400    | `invalid_request_error` | Bad JSON, `tools`, non-text blocks, a bad model name                |
+| 401    | `authentication_error`  | Missing, wrong, or deleted API key                                  |
+| 404    | `not_found_error`       | Unknown path, or Claude Code does not know the model                |
+| 405    | `invalid_request_error` | Wrong method: `POST` for `/v1/messages`, `GET` for `/health`        |
+| 413    | `request_too_large`     | Request body over 1 MB                                              |
+| 429    | `rate_limit_error`      | Over `--rate-limit`, or the queue is full (see `retry-after`)       |
+| 500    | `api_error`             | Claude Code failed, is not logged in, or the key file is unreadable |
+| 504    | `timeout_error`         | Claude took longer than `--timeout`                                 |
 
 (`503` is sent only while the server is shutting down.)
+
+### Streaming
+
+Send `"stream": true` to get the text while Claude writes it, as the server-sent events of
+[Anthropic's streaming API](https://platform.claude.com/docs/en/build-with-claude/streaming):
+
+```python
+with client.messages.stream(  # the client from the Python example below
+    model="sonnet",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Tell me a short story."}],
+) as stream:
+    for text in stream.text_stream:
+        print(text, end="", flush=True)
+```
+
+With curl, add `-N` so it prints each event as it arrives. Two things to know:
+
+- Claude's thinking is not sent, so there can be a pause before the first text. `ping` events keep the
+  connection open.
+- An error before the first event has a normal status code. After that the status is already `200`, so
+  an error arrives as an `error` event and the answer is incomplete. The SDKs raise it as an exception.
 
 ## Examples
 
@@ -287,13 +309,14 @@ echo $data['content'][0]['text'], "\n";
   think, so a very small limit can leave little or no text: if an answer is cut short, raise it. For
   models whose thinking can be turned off, a limit of 1024 or less turns it off. Without
   `max_tokens`, Claude Code's own limit applies.
+- `stream`: see [Streaming](#streaming).
 - `usage`: taken from Claude Code. `input_tokens` includes cached tokens.
 
 **Accepted but ignored:** `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`, `thinking`,
 and other optional fields. In particular a request cannot choose the effort level: it is set for the
 whole server with [`--effort`](#effort-level---effort).
 
-**Not supported** (rejected with `400`): `stream: true`, `tools` and `tool_choice`, images, documents,
+**Not supported** (rejected with `400`): `tools` and `tool_choice`, images, documents,
 `tool_use`/`tool_result` and every other non-text content block.
 
 Claude runs in a text-only mode: **all tools are disabled**, it works in an empty temporary

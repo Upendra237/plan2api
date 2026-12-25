@@ -68,7 +68,7 @@ const BASE_ARGS = Object.freeze([
   '--no-session-persistence',
 ]);
 
-/** Added when the output is limited: prints the event that says the limit was reached. */
+/** Prints the API's own events: the text as it is written, and why the answer ended. */
 const PARTIAL_MESSAGES_ARG = '--include-partial-messages';
 
 /** A failure running Claude Code. `code` says what went wrong. */
@@ -109,11 +109,12 @@ export function isEffortLevel(effort) {
 /**
  * The full, fixed argument list for `claude`. `effort` is optional and, when given, must be one
  * of EFFORT_LEVELS; without it no effort argument is passed and Claude Code uses its own default.
- * `maxTokens` itself travels in the environment (see buildClaudeEnv).
+ * `maxTokens` itself travels in the environment (see buildClaudeEnv). `stream` asks for the text as
+ * it is written.
  */
-export function buildClaudeArgs({ model, effort, maxTokens } = {}) {
+export function buildClaudeArgs({ model, effort, maxTokens, stream = false } = {}) {
   const args = [...BASE_ARGS, '--system-prompt-file', SYSTEM_PROMPT_FILE];
-  if (maxTokens !== undefined) args.push(PARTIAL_MESSAGES_ARG);
+  if (stream || maxTokens !== undefined) args.push(PARTIAL_MESSAGES_ARG);
   if (effort !== undefined) {
     if (!isEffortLevel(effort)) {
       throw new ClaudeError(
@@ -253,13 +254,21 @@ export function describeApiCredentials(env = process.env, platform = process.pla
     : `Ignoring ${list}, so requests use your Claude Code login (set PLAN2API_USE_API_KEY=1 to use it instead)`;
 }
 
+/** The text in an assistant event's message. */
+function messageText(message) {
+  return (Array.isArray(message?.content) ? message.content : [])
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('');
+}
+
 /**
- * Decides what to do with one line of a run with an output limit: 'skip' it, 'keep' it, or keep it
- * and 'stop' because the limit was reached. Claude Code must be stopped there: left alone it asks
- * Claude to continue three more times, each on the user's plan, and then reports an error.
+ * Decides what to do with one event of a run that prints partial messages: 'skip' it, 'keep' it, or
+ * keep it and 'stop' because the output limit was reached. Claude Code must be stopped there: left
+ * alone it asks Claude to continue three more times, each on the user's plan, and then reports an
+ * error.
  */
-function watchOutputLimit(line) {
-  const event = parseEvents(line)[0];
+function watchEvent(event) {
   if (event?.type === 'assistant') {
     // Only set here when Claude Code fell back to a request without streaming.
     return event.message?.stop_reason === 'max_tokens' ? 'stop' : 'keep';
@@ -269,6 +278,61 @@ function watchOutputLimit(line) {
   // The text arrives again in the assistant message, so the many small text events are not kept.
   if (event.event?.type !== 'message_delta') return 'skip';
   return event.event.delta?.stop_reason === 'max_tokens' ? 'stop' : 'keep';
+}
+
+/**
+ * Follows a run whose answer is passed on while it is written. `onStart({ model, usage })` is called
+ * once, before the first `onText(text)`. Text that was passed on cannot be taken back, so when Claude
+ * Code starts the answer again after a broken connection the run is stopped and `restarted` is set.
+ */
+function createStreamWatcher({ onStart, onText }) {
+  let started = false;
+  const start = ({ model, usage } = {}) => {
+    if (started) return;
+    started = true;
+    onStart({ model: isReportedModel(model) ? model : undefined, usage: mapUsage(usage) });
+  };
+  const send = (text) => {
+    if (!text) return;
+    watcher.text += text;
+    onText(text);
+  };
+  const restart = () => {
+    watcher.restarted = true;
+    return 'stop';
+  };
+  const watcher = {
+    text: '',
+    restarted: false,
+    start,
+    send,
+    watch(line) {
+      const event = parseEvents(line)[0];
+      const verdict = watchEvent(event);
+      if (
+        event?.type === 'assistant' &&
+        event.message?.stop_reason &&
+        // Messages that Claude Code writes itself are errors, which the result reports.
+        isReportedModel(event.message.model)
+      ) {
+        // The complete answer of a request without streaming, perhaps after a stream that broke.
+        const text = messageText(event.message);
+        if (!text.startsWith(watcher.text)) return restart();
+        start(event.message);
+        send(text.slice(watcher.text.length));
+      } else if (event?.type === 'stream_event') {
+        const { type, message, delta } = event.event ?? {};
+        if (type === 'message_start') {
+          if (watcher.text) return restart();
+          start(message);
+        } else if (type === 'content_block_delta' && delta?.type === 'text_delta') {
+          send(delta.text);
+        }
+      }
+      return verdict;
+    },
+  };
+  return watcher;
 }
 
 /**
@@ -518,9 +582,7 @@ function parseLimited(events) {
   const text = answers
     // Text left over from an attempt that Claude Code retried belongs to another message.
     .filter((event) => event.message?.id === id)
-    .flatMap((event) => (Array.isArray(event.message?.content) ? event.message.content : []))
-    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text)
+    .map((event) => messageText(event.message))
     .join('');
 
   const usage = { ...answers.at(-1)?.message?.usage };
@@ -593,10 +655,13 @@ function removeDir(dir) {
  * the model that really answered (undefined if Claude Code did not say). With `maxTokens` the answer
  * is cut off at that many output tokens, and `stopReason` is then "max_tokens".
  *
+ * With `stream: { onStart, onText }` the text is also passed on while Claude writes it (see
+ * createStreamWatcher). An error can then still follow after part of the text.
+ *
  * `deps` lets tests replace `spawn` and `resolveClaude`.
  */
 export async function runClaude(
-  { prompt, system, model, effort, maxTokens, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {},
+  { prompt, system, model, effort, maxTokens, stream, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {},
   deps = {},
 ) {
   if (typeof prompt !== 'string' || prompt.length === 0) {
@@ -604,7 +669,8 @@ export async function runClaude(
   }
   const systemPrompt =
     typeof system === 'string' && system.trim().length > 0 ? system : DEFAULT_SYSTEM_PROMPT;
-  const args = buildClaudeArgs({ model, effort, maxTokens });
+  const args = buildClaudeArgs({ model, effort, maxTokens, stream: Boolean(stream) });
+  const watcher = stream && createStreamWatcher(stream);
   if (signal?.aborted) throw new ClaudeError('aborted', 'The request was cancelled.');
   const { file, prefixArgs } = (deps.resolveClaude ?? resolveClaude)();
 
@@ -622,9 +688,22 @@ export async function runClaude(
       timeoutMs,
       signal,
       spawn: deps.spawn ?? nodeSpawn,
-      watch: maxTokens === undefined ? undefined : watchOutputLimit,
+      watch:
+        watcher?.watch ??
+        (maxTokens === undefined ? undefined : (line) => watchEvent(parseEvents(line)[0])),
     });
-    return parseResult(output);
+    if (watcher?.restarted) {
+      throw new ClaudeError(
+        'failed',
+        'The connection to Claude broke in the middle of the answer. Send the request again.',
+        { reported: true },
+      );
+    }
+    const result = parseResult(output);
+    if (!watcher) return result;
+    watcher.start({ model: result.model });
+    if (!watcher.text) watcher.send(result.text);
+    return { ...result, text: watcher.text };
   } finally {
     removeDir(root);
   }

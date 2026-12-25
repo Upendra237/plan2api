@@ -19,9 +19,9 @@ disabled**. Callers authenticate with API keys that you create and can delete at
 
 ## Status
 
-First public release (`0.1.0`). Key management, the local server, background mode and the doctor
-command work. Streaming, tools and non-text content are not supported; see
-[Known limitations](#known-limitations).
+Version `0.1.0` is on npm. Key management, the local server, background mode and the doctor command
+work. Streaming works in the code on `main` and comes with the next release. Tools and non-text
+content are not supported; see [Known limitations](#known-limitations).
 
 ## Install
 
@@ -189,9 +189,8 @@ login and are not billed to an API account by accident. Set `PLAN2API_USE_API_KE
 
 ## Known limitations
 
-- **Text only.** No streaming (`stream: true` is rejected with `400`), no tools or tool use, and no
-  images, documents or other non-text content. Optional fields such as `temperature`, `top_p` and
-  `thinking` are accepted but ignored.
+- **Text only.** No tools or tool use, and no images, documents or other non-text content. Optional
+  fields such as `temperature`, `top_p` and `thinking` are accepted but ignored.
 - **Every request is independent.** A multi-turn `messages` list is flattened into one prompt; there
   are no sessions.
 - **Not fast, not for many users.** Each request starts a Claude Code process, so even a one-word

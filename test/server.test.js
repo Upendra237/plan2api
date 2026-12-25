@@ -453,9 +453,144 @@ describe('server-wide effort level', () => {
   });
 });
 
+describe('POST /v1/messages: streaming', () => {
+  const START = { model: MODEL, usage: { input_tokens: 12, output_tokens: 1 } };
+  const body = validBody({ stream: true });
+
+  /** Splits a response into its events, checking that every "event:" line matches its data. */
+  function eventsOf({ text }) {
+    return text
+      .split('\n\n')
+      .filter(Boolean)
+      .map((block) => {
+        const [, name, data] = /^event: (.*)\ndata: (.*)$/.exec(block);
+        const event = JSON.parse(data);
+        assert.equal(event.type, name);
+        return event;
+      });
+  }
+
+  it('sends the events of the Anthropic streaming API', async () => {
+    const server = await launch({
+      respond: async ({ stream }) => {
+        stream.onStart(START);
+        stream.onText('Hel');
+        stream.onText('lo\n\nthere');
+        return { ...REPLY, stopReason: 'max_tokens' };
+      },
+    });
+    const response = await post(server, body);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/event-stream/);
+    const events = eventsOf(response);
+    assert.match(events[0].message.id, /^msg_[0-9a-f]{24}$/);
+    delete events[0].message.id;
+    const delta = (text) => ({
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'text_delta', text },
+    });
+    assert.deepEqual(events, [
+      {
+        type: 'message_start',
+        message: {
+          type: 'message',
+          role: 'assistant',
+          model: MODEL,
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: START.usage,
+        },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'ping' },
+      delta('Hel'),
+      delta('lo\n\nthere'),
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'max_tokens', stop_sequence: null },
+        usage: REPLY.usage,
+      },
+      { type: 'message_stop' },
+    ]);
+  });
+
+  it('does not ask for streaming unless the request does', async () => {
+    const server = await launch();
+    await post(server, validBody());
+    assert.equal(server.calls[0].stream, undefined);
+  });
+
+  it('answers with a normal error when nothing was sent yet', async () => {
+    const server = await launch({
+      respond: async () => {
+        throw new ClaudeError('failed', 'slow down', { upstreamStatus: 429 });
+      },
+    });
+    assertAnthropicError(await post(server, body), 429, 'rate_limit_error');
+  });
+
+  it('ends with an error event when the answer breaks off', async () => {
+    const server = await launch({
+      respond: async ({ stream }) => {
+        stream.onStart(START);
+        stream.onText('Hel');
+        throw new ClaudeError('timeout', 'Too slow.');
+      },
+    });
+    const response = await post(server, body);
+    assert.equal(response.status, 200);
+    assert.deepEqual(eventsOf(response).at(-1), {
+      type: 'error',
+      error: { type: 'timeout_error', message: 'Too slow.' },
+    });
+    assert.ok(server.errors.some((line) => line.includes('Too slow.')));
+  });
+
+  it('sends pings while Claude is thinking', async () => {
+    const server = await launch({
+      pingIntervalMs: 20,
+      respond: async ({ stream }) => {
+        stream.onStart(START);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return REPLY;
+      },
+    });
+    const pings = eventsOf(await post(server, body)).filter(({ type }) => type === 'ping');
+    assert.ok(pings.length > 2, `only ${pings.length} pings`);
+  });
+
+  it('kills the Claude run when the client leaves in the middle', async () => {
+    let aborted;
+    const wasAborted = new Promise((resolve) => (aborted = resolve));
+    const server = await launch({
+      respond: ({ stream, signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => {
+            aborted(true);
+            reject(new ClaudeError('aborted', 'cancelled'));
+          });
+          stream.onStart(START);
+        }),
+    });
+    const controller = new AbortController();
+    const response = await fetch(`${server.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': key },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    assert.equal(response.status, 200);
+    controller.abort();
+    assert.equal(await wasAborted, true);
+  });
+});
+
 describe('POST /v1/messages: rejected requests', () => {
   const rejected = [
-    ['stream: true', validBody({ stream: true }), /Streaming is not supported/],
+    ['a stream that is not a boolean', validBody({ stream: 'yes' }), /"stream"/],
     [
       'tools',
       validBody({ tools: [{ name: 'x', input_schema: { type: 'object' } }] }),

@@ -4,7 +4,16 @@ import { ClaudeError, runClaude as defaultRunClaude } from './claude.js';
 import { Plan2ApiError } from './errors.js';
 import { KeyError, verifyKey } from './keys.js';
 import { AbortedError, Limiter, QueueFullError, RateLimiter, ShutdownError } from './limits.js';
-import { ApiError, buildMessageResponse, errorBody, parseMessagesRequest } from './messages.js';
+import {
+  ApiError,
+  buildMessageResponse,
+  errorBody,
+  parseMessagesRequest,
+  streamEnding,
+  streamEvent,
+  streamOpening,
+  streamText,
+} from './messages.js';
 
 export const DEFAULTS = Object.freeze({
   host: '127.0.0.1',
@@ -19,6 +28,7 @@ const MAX_DRAIN_BYTES = 64 * 1024 * 1024;
 const MAX_QUEUE = 8;
 const QUEUE_RETRY_AFTER_SECONDS = 5;
 const FORCE_CLOSE_AFTER_MS = 500;
+const PING_INTERVAL_MS = 15_000;
 
 const BASE_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
@@ -41,6 +51,31 @@ function sendJson(res, status, body, headers = {}) {
     ...headers,
   });
   res.end(payload);
+}
+
+/**
+ * Sends one streamed message. Nothing is written before `start`, so a request that fails earlier
+ * still gets a normal error response with its own status code.
+ */
+function openStream(res, { requestedModel, pingIntervalMs }) {
+  let timer;
+  const write = (...events) => {
+    if (!res.destroyed) res.write(events.map(streamEvent).join(''));
+  };
+  return {
+    start({ model, usage }) {
+      res.writeHead(200, { ...BASE_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });
+      write(...streamOpening({ model: model ?? requestedModel, usage }));
+      // Claude can think for a long time without text; pings keep clients and proxies waiting.
+      timer = setInterval(() => write({ type: 'ping' }), pingIntervalMs);
+    },
+    text: (text) => write(streamText(text)),
+    end(...events) {
+      clearInterval(timer);
+      write(...events);
+      res.end();
+    },
+  };
 }
 
 function requestPath(url) {
@@ -128,6 +163,7 @@ export function createServer({
   rateLimit = DEFAULTS.rateLimit,
   effort,
   maxQueue = MAX_QUEUE,
+  pingIntervalMs = PING_INTERVAL_MS,
   now = Date.now,
   log = () => {},
   logError = () => {},
@@ -205,7 +241,7 @@ export function createServer({
 
   async function handleMessages(req, res) {
     const body = parseJson(await readBody(req, MAX_BODY_BYTES));
-    const { model, system, prompt, maxTokens } = parseMessagesRequest(body);
+    const { model, system, prompt, maxTokens, stream } = parseMessagesRequest(body);
 
     const controller = new AbortController();
     const onClose = () => {
@@ -213,6 +249,7 @@ export function createServer({
     };
     running.add(controller);
     res.once('close', onClose);
+    const out = stream ? openStream(res, { requestedModel: model, pingIntervalMs }) : null;
     try {
       const result = await limiter.run(
         () =>
@@ -221,6 +258,7 @@ export function createServer({
             system,
             model,
             maxTokens,
+            ...(out ? { stream: { onStart: out.start, onText: out.text } } : {}),
             // Server-wide and opt-in: without --effort no effort argument is passed at all.
             ...(effort === undefined ? {} : { effort }),
             timeoutMs: timeoutSeconds * 1000,
@@ -228,6 +266,10 @@ export function createServer({
           }),
         controller.signal,
       );
+      if (out) {
+        out.end(...streamEnding(result));
+        return;
+      }
       // Report the model that really answered; the alias the client sent ("sonnet") is only
       // used when Claude Code did not say which model it was.
       const answeredBy = typeof result.model === 'string' && result.model ? result.model : model;
@@ -241,6 +283,15 @@ export function createServer({
           stopReason: result.stopReason,
         }),
       );
+    } catch (err) {
+      if (!out || !res.headersSent) throw err;
+      // Too late for a status code: the error is the last event of the stream.
+      const apiError = toApiError(err);
+      if (apiError) {
+        // toApiError has already logged the other failures.
+        if (apiError.status === 504) logError(`a streamed answer was cut off: ${apiError.message}`);
+        out.end(errorBody(apiError.type, apiError.message));
+      } else out.end();
     } finally {
       running.delete(controller);
       res.off('close', onClose);

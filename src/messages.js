@@ -69,18 +69,13 @@ export function flattenMessages(messages) {
 
 /**
  * Validates an Anthropic Messages API request body.
- * Returns `{ model, system, prompt, maxTokens }`, or throws an ApiError (400) explaining what is wrong.
+ * Returns `{ model, system, prompt, maxTokens, stream }`, or throws an ApiError (400) explaining what is wrong.
  * Fields that plan2api does not use (temperature, stop_sequences, metadata, ...) are ignored.
  */
 export function parseMessagesRequest(body) {
   if (!isObject(body)) throw invalidRequest('The request body must be a JSON object.');
 
-  if (body.stream === true) {
-    throw invalidRequest(
-      'Streaming is not supported yet. Send the request without "stream": true.',
-    );
-  }
-  if (isUsed(body.stream) && body.stream !== false) {
+  if (isUsed(body.stream) && typeof body.stream !== 'boolean') {
     throw invalidRequest('"stream" must be a boolean.');
   }
   if (isUsed(body.tools) || isUsed(body.tool_choice)) {
@@ -119,7 +114,13 @@ export function parseMessagesRequest(body) {
   if (messages.every(({ text }) => text.trim().length === 0)) {
     throw invalidRequest('"messages" must contain some text.');
   }
-  return { model: body.model, system, prompt, maxTokens: body.max_tokens };
+  return {
+    model: body.model,
+    system,
+    prompt,
+    maxTokens: body.max_tokens,
+    stream: body.stream === true,
+  };
 }
 
 export function buildMessageResponse({ model, text, usage, stopReason = 'end_turn' }) {
@@ -136,4 +137,32 @@ export function buildMessageResponse({ model, text, usage, stopReason = 'end_tur
       output_tokens: usage?.output_tokens ?? 0,
     },
   };
+}
+
+/** One server-sent event, in the form Anthropic's streaming API uses. */
+export function streamEvent(data) {
+  return `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+/** The events that open a streamed message. Its text is always one content block. */
+export function streamOpening({ model, usage }) {
+  const message = buildMessageResponse({ model, text: '', usage, stopReason: null });
+  return [
+    { type: 'message_start', message: { ...message, content: [] } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'ping' },
+  ];
+}
+
+export function streamText(text) {
+  return { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } };
+}
+
+/** The events that end a streamed message. */
+export function streamEnding({ usage, stopReason = 'end_turn' }) {
+  return [
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage },
+    { type: 'message_stop' },
+  ];
 }

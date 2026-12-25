@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Streaming: with `"stream": true` the text is sent while Claude writes it, as the same server-sent
+  events as Anthropic's API, so the official SDKs' streaming helpers work.
 - `docs/docker-sandboxes.md`: a guide to running plan2api in a Docker Sandboxes cloud sandbox and
   reaching it over HTTPS from other machines, with its security and clean-up steps.
 

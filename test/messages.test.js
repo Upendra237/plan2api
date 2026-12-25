@@ -38,6 +38,7 @@ describe('parseMessagesRequest', () => {
       system: 'Be brief.',
       prompt: 'Hello',
       maxTokens: 10,
+      stream: false,
     });
   });
 
@@ -50,11 +51,13 @@ describe('parseMessagesRequest', () => {
   it('accepts stream: false and a missing max_tokens', () => {
     const request = parseMessagesRequest(body({ stream: false, max_tokens: undefined }));
     assert.equal(request.maxTokens, undefined);
+    assert.equal(request.stream, false);
+    assert.equal(parseMessagesRequest(body({ stream: true })).stream, true);
   });
 
   it('throws ApiError with status 400 and the Anthropic error type', () => {
     assert.throws(
-      () => parseMessagesRequest(body({ stream: true })),
+      () => parseMessagesRequest(body({ stream: 'yes' })),
       (err) =>
         err instanceof ApiError && err.status === 400 && err.type === 'invalid_request_error',
     );

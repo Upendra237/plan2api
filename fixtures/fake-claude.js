@@ -61,6 +61,16 @@ const assistant = (model) => ({
 const stream = (event) => ({ type: 'stream_event', event, parent_tool_use_id: null });
 const textDelta = (text) =>
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+const thinkingDelta = (thinking) =>
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } });
+const messageStart = () =>
+  stream({
+    type: 'message_start',
+    message: {
+      model: MAIN,
+      usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 1 },
+    },
+  });
 const messageDelta = (stopReason, outputTokens) =>
   stream({
     type: 'message_delta',
@@ -159,16 +169,53 @@ function respond(stdin) {
         ]),
       );
       break;
+    case 'stream':
+      // Thinking first, then text in small pieces.
+      emit(
+        init(MAIN),
+        messageStart(),
+        thinkingDelta('hmm'),
+        textDelta('Hé'),
+        textDelta('llo'),
+        message('msg_1', 'Héllo'),
+        messageDelta('end_turn', 3),
+        result('Héllo', { stop_reason: 'end_turn' }),
+      );
+      break;
+    case 'stream-fallback':
+      // The stream broke, and a request without streaming brought the same text and more.
+      emit(
+        init(MAIN),
+        messageStart(),
+        textDelta('one'),
+        message('msg_1', 'one two', { stop_reason: 'end_turn' }),
+        result('one two'),
+      );
+      break;
+    case 'stream-restarted':
+      // The stream broke and Claude Code asked again. It must be stopped, so the fake never exits.
+      emit(init(MAIN), messageStart(), textDelta('one'), messageStart(), textDelta('another'));
+      setInterval(() => {}, 1000);
+      break;
+    case 'stream-login-error':
+      // Claude Code writes its own errors as an assistant message with a made-up model.
+      emit(
+        init(MAIN),
+        message('msg_1', 'Please run /login', {
+          model: '<synthetic>',
+          stop_reason: 'stop_sequence',
+        }),
+        result('Please run /login', { is_error: true }),
+      );
+      process.exit(1);
+      break;
     case 'limit-reached':
       // The answer is cut at the output limit. The real Claude Code then asks Claude to continue,
       // so the fake keeps running until it is killed, like a run that would use more tokens.
       emit(
         init(MAIN),
         message('msg_0', 'from an attempt that was retried '),
-        stream({
-          type: 'message_start',
-          message: { usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 1 } },
-        }),
+        messageStart(),
         textDelta('one two'),
         message('msg_1', 'one two'),
         messageDelta('max_tokens', 2),
